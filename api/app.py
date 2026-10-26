@@ -31,6 +31,11 @@ HOST_MODELS_DIR = os.environ["OCR_HOST_MODELS_DIR"]
 DEFAULT_CONCURRENCY = os.environ.get("OCR_CONCURRENCY", "8")
 DEFAULT_IMAGE_MODE = os.environ.get("OCR_IMAGE_MODE", "gundam")
 MAX_PAGE_PIXELS = os.environ.get("OCR_MAX_PAGE_PIXELS", "25000000")
+# Keep the job on the model snapshot already in the /models cache. Without this, every job asks the
+# Hugging Face hub for baidu/Unlimited-OCR "main"; on 2026-10-14 upstream commit 8249d20b renamed
+# model_type to "unlimited_ocr", which the SGLang build pinned in the image does not know, so every job
+# failed asking for trust_remote_code. Offline, the job resolves "main" through refs/main in the cache.
+HF_HUB_OFFLINE = os.environ.get("OCR_HF_HUB_OFFLINE", "1")
 JOB_TTL_SECONDS = int(os.environ.get("OCR_JOB_TTL_SECONDS", "600"))
 JOB_ACTIVE_DEADLINE = int(os.environ.get("OCR_JOB_ACTIVE_DEADLINE", "1800"))
 POLL_TIMEOUT_SECONDS = int(os.environ.get("OCR_POLL_TIMEOUT_SECONDS", "900"))
@@ -77,7 +82,10 @@ def build_job(request_id: str, image_mode: str, concurrency: int):
         image=IMAGE,
         image_pull_policy="IfNotPresent",
         args=args,
-        env=[client.V1EnvVar(name="OCR_MAX_PAGE_PIXELS", value=MAX_PAGE_PIXELS)],
+        env=[
+            client.V1EnvVar(name="OCR_MAX_PAGE_PIXELS", value=MAX_PAGE_PIXELS),
+            client.V1EnvVar(name="HF_HUB_OFFLINE", value=HF_HUB_OFFLINE),
+        ],
         volume_mounts=[
             client.V1VolumeMount(name="data", mount_path="/data", read_only=True),
             client.V1VolumeMount(name="outputs", mount_path="/workspace/outputs"),
