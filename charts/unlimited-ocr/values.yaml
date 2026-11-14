@@ -152,6 +152,8 @@ api:
   apiKey: ""
   # See ocr.concurrency above: accepted for compatibility, ignored by the v2 runner.
   concurrency: 1
+  # PriorityClass of the per-request OCR Jobs (GPU Jobs only); "" = none.
+  priorityClass: licityeasy-ocr-opportunistic
   # See ocr.imageMode above.
   imageMode: gundam
   job:

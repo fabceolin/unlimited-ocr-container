@@ -28,6 +28,8 @@ IMAGE = os.environ["OCR_IMAGE"]
 RUNTIME_CLASS = os.environ.get("OCR_RUNTIME_CLASS", "")
 GPU_COUNT = os.environ.get("OCR_GPU_COUNT", "")
 GPU_RESOURCE_NAME = os.environ.get("OCR_GPU_RESOURCE_NAME", "nvidia.com/gpu")
+# PriorityClass for Jobs that request GPUs (OCR-SVC-1); empty = cluster default.
+PRIORITY_CLASS = os.environ.get("OCR_PRIORITY_CLASS", "")
 HOST_DATA_DIR = os.environ["OCR_HOST_DATA_DIR"]
 HOST_OUTPUTS_DIR = os.environ["OCR_HOST_OUTPUTS_DIR"]
 HOST_LOG_DIR = os.environ["OCR_HOST_LOG_DIR"]
@@ -128,9 +130,14 @@ def build_job(request_id: str, image_mode: str, concurrency: int, pages: Optiona
             limits={GPU_RESOURCE_NAME: GPU_COUNT}
         )
 
+    requests_gpu = bool(RUNTIME_CLASS and GPU_COUNT)
     pod_spec = client.V1PodSpec(
         restart_policy="Never",
         runtime_class_name=RUNTIME_CLASS or None,
+        # Only GPU Jobs carry the opportunistic class; a CPU-only Job needs none.
+        priority_class_name=(PRIORITY_CLASS or None) if requests_gpu else None,
+        # OCR-SVC-1: a cancelled or preempted OCR pod must free its GPU at once.
+        termination_grace_period_seconds=0,
         containers=[container],
         volumes=[
             client.V1Volume(
