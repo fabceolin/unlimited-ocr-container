@@ -17,26 +17,23 @@ helm install ocr-gpu-infra ./charts/unlimited-ocr -n ocr --create-namespace \
 
 ### GPU partitioning with Ollama (this cluster)
 
-`dev` also runs an [Ollama](https://ollama.com) deployment (`ollama` namespace, `ollama-helm/ollama`
-chart) that permanently reserves the Tesla P40 (index 4), outside of this chart's device-plugin
-pool entirely. Ollama gets that GPU via `runtimeClassName: nvidia` + `NVIDIA_VISIBLE_DEVICES=<P40
-UUID>` set directly on its container (no `nvidia.com/gpu` k8s resource request at all) — validated
-empirically to restrict container GPU visibility at the CDI/cgroup level, independent of whatever
-the app does internally.
+`dev` also runs [Ollama](https://ollama.com) deployments (`ollama` namespace, managed from
+`~/src/licityeasy`) that pin GPUs outside of this chart's device-plugin pool. Each one gets its
+cards via `runtimeClassName: nvidia` + `NVIDIA_VISIBLE_DEVICES=<GPU UUIDs>` set directly on its
+container (no `nvidia.com/gpu` k8s resource request at all), validated empirically to restrict
+container GPU visibility at the CDI/cgroup level.
 
-Until 2026-08-08, Ollama also reserved 1 RTX 3060 (index 0) as a second card for models too large
-for the P40's 24GB alone. The model currently in use fits entirely on the P40, so index 0 was
-released back to this chart's pool (2026-08-08) — if a future model needs to split across 2 GPUs
-again, index 0 (or another currently-pooled RTX 3060) will need to be pulled back out of
-`visibleDevices` below and pinned on the Ollama deployment instead.
+As of 2026-11-14 the node has 4 RTX 3060s and 2 Tesla P40s. Ollama pins both P40s and two RTX
+3060s; the device plugin covers only the two remaining RTX 3060s (bus `0B` and `0C`). The GPU image
+cannot run on a P40 (CUDA 13, sm_75+), so the P40s must stay outside this pool.
 
-This chart's device plugin is correspondingly restricted to the 4 *remaining* RTX 3060s:
+The live DaemonSet's GPU list is patched outside Helm by `~/src/licityeasy/deploy/priming-volume-up.sh`.
+The `ocr-gpu-infra` release still records `visibleDevices: 0,1,2,3`, so a `helm upgrade
+ocr-gpu-infra` reverts the patch. Check `nvidia-smi -L` and the DaemonSet before changing either:
 
 ```bash
-helm install ocr-gpu-infra ./charts/unlimited-ocr -n ocr --create-namespace \
-  --set gpu.installDevicePlugin=true \
-  --set job.enabled=false \
-  --set gpu.devicePlugin.visibleDevices="0\,1\,2\,3"
+sudo kubectl get ds -n kube-system nvidia-device-plugin-daemonset \
+  -o jsonpath='{.spec.template.spec.containers[0].env}'
 ```
 
 Why not per-GPU-model resource splitting (e.g. `nvidia.com/gpu-p40` vs `nvidia.com/gpu-rtx3060`)
@@ -170,7 +167,7 @@ See `values.yaml` for all knobs (concurrency, image_mode, model_dir, HF token, r
 A thin FastAPI front-end that accepts a PDF over HTTP, submits a Job identical in shape to the one
 above per request, waits for it, and returns cleaned Markdown (reusing `scripts/grounding_to_markdown.py`,
 the same converter `ocrpdf` uses locally). Each request gets its own Job/hostPath subdir
-(`api-<request-id>`), so concurrent requests don't collide — the node's 5 GPUs bound how many run
+(`api-<request-id>`), so concurrent requests don't collide — the GPUs in the device-plugin pool bound how many run
 at once; extras just queue as `Pending` pods until a GPU frees up.
 
 Build and import the image once (no registry needed, same trick used for the main GPU image):

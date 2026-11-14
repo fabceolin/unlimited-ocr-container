@@ -1,22 +1,28 @@
 ARG DEBIAN_FRONTEND=noninteractive
 ARG UNLIMITED_OCR_REF=c7ade8c686d8f026c2db43b58320e0a1e39e4064
 
-FROM nvidia/cuda:12.9.1-cudnn-devel-ubuntu24.04 AS gpu
+# GPU image: baidu/Unlimited-OCR-2 on the SGLang build that Baidu ships with the model.
+# CUDA 13.0 matches torch 2.13.0 (nvidia-cuda-runtime 13.0.x) and needs an NVIDIA
+# driver >= 580. torch ships kernels for sm_75 and newer: Pascal cards (Tesla P40,
+# sm_61) cannot run this image.
+FROM nvidia/cuda:13.0.2-cudnn-devel-ubuntu24.04 AS gpu
 
 ARG DEBIAN_FRONTEND
-ARG UNLIMITED_OCR_REF
+ARG UOCR2_MODEL_REV=0480966938291445591f69f08a13b041c073a96a
+ARG SGLANG_WHEEL=sglang-0.5.20.dev13+g75b9b06b02-py3-none-any.whl
+ARG SGLANG_WHEEL_URLNAME=sglang-0.5.20.dev13%2Bg75b9b06b02-py3-none-any.whl
+ARG SGLANG_WHEEL_SHA256=576c71dab3cacad843f6870739494e13b2e8169a69cc038f84395d6503e801ea
+ARG UV_VERSION=0.12.5
 
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
     HF_HOME=/models/huggingface \
-    TRANSFORMERS_CACHE=/models/huggingface \
-    SGLANG_DISABLE_TORCH_COMPILE_CACHE=0
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
-    git \
     libgl1 \
     libglib2.0-0 \
     libnuma1 \
@@ -26,16 +32,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 
 RUN python3.12 -m venv /opt/venv \
-  && python -m pip install --upgrade pip setuptools wheel
+  && /opt/venv/bin/pip install --no-cache-dir "uv==${UV_VERSION}"
 
-WORKDIR /opt
-RUN git clone https://github.com/baidu/Unlimited-OCR.git /opt/Unlimited-OCR \
-  && cd /opt/Unlimited-OCR \
-  && git checkout "${UNLIMITED_OCR_REF}"
+COPY constraints/gpu.txt /tmp/constraints.txt
+RUN curl -fsSL -o "/tmp/${SGLANG_WHEEL}" \
+      "https://huggingface.co/baidu/Unlimited-OCR-2/resolve/${UOCR2_MODEL_REV}/wheel/${SGLANG_WHEEL_URLNAME}" \
+  && echo "${SGLANG_WHEEL_SHA256}  /tmp/${SGLANG_WHEEL}" | sha256sum -c - \
+  && uv pip install --python /opt/venv/bin/python -c /tmp/constraints.txt \
+       "/tmp/${SGLANG_WHEEL}" pymupdf==1.27.2.2 fastokens==0.3.2 \
+  && rm -f "/tmp/${SGLANG_WHEEL}" /tmp/constraints.txt
 
-WORKDIR /opt/Unlimited-OCR
-RUN python -m pip install wheel/sglang-0.0.0.dev11416+g92e8bb79e-py3-none-any.whl \
-  && python -m pip install kernels==0.11.7 pymupdf==1.27.2.2 requests
+# Baidu's model build holds two language towers at once and runs out of memory
+# on 12 GB cards; see scripts/patch_sglang.py.
+COPY scripts/patch_sglang.py /tmp/patch_sglang.py
+RUN python /tmp/patch_sglang.py && rm -f /tmp/patch_sglang.py
 
 COPY scripts/entrypoint.sh /usr/local/bin/unlimited-ocr
 COPY scripts/gpu_infer.py /usr/local/bin/unlimited-ocr-gpu

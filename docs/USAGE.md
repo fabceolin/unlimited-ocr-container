@@ -49,7 +49,7 @@ ssh user@host 'ocrpdf - --html /tmp/layout.html' < documento.pdf > documento.md
 | `OCR_IMAGE`       | `ghcr.io/say4n/unlimited-ocr-container:gpu`  | Docker image to run                  |
 | `OCR_MODELS`      | `$PWD/models`                                | HuggingFace model cache mount        |
 | `OCR_CONVERTER`   | `scripts/grounding_to_markdown.py`           | converter invoked for Markdown       |
-| `OCR_CONCURRENCY` | `6`                                          | concurrent requests to SGLang        |
+| `OCR_CONCURRENCY` | `6`                                          | ignored by the v2 GPU image          |
 | `OCR_IMAGE_MODE`  | `gundam`                                     | model image mode (`gundam`/`base`)   |
 
 The first run downloads the model (~6 GB) into `OCR_MODELS`; later runs reuse it.
@@ -58,7 +58,8 @@ The first run downloads the model (~6 GB) into `OCR_MODELS`; later runs reuse it
 
 ## `grounding_to_markdown.py`
 
-Use it directly on per-page `.md` files (the raw container output):
+Use it directly on the raw container output: a directory, a `<stem>.v2.md` document, or
+per-page `.md` files. It detects the format by itself.
 
 ```bash
 python3 scripts/grounding_to_markdown.py outputs/ --md clean.md --html layout.html --gfm
@@ -70,13 +71,25 @@ python3 scripts/grounding_to_markdown.py outputs/ --md clean.md --html layout.ht
   (tables with `colspan`/`rowspan` stay as HTML, which GFM cannot represent)
 
 It drops `header`/`footer`/`page_number` noise, renders `title` blocks as headings,
-keeps tables, and marks `image` blocks as `*[imagem/carimbo]*`.
+keeps tables, and marks `image` blocks as images. On v2 output it also joins content
+that a page break cut in two: a `cross_text` paragraph with the `append_text` on the next
+page, and a `table` with the `append_table` rows on the next page. A continuation row with
+empty leading cells is joined into the row it continues.
 
 ---
 
 ## Output format (raw model output)
 
-The model emits *layout grounding*:
+The models emit *layout grounding*. Unlimited-OCR-2 (GPU image) writes one stream for the
+whole document, in `<stem>.v2.md`:
+
+```
+<PAGE><BLOCK>{label}[x1, y1, x2, y2]<FORK>{content}<BLOCK>...<PAGE>...
+```
+
+Headings carry a level (`title<LEVEL2>[...]`), and continued content uses the labels
+`cross_text`, `append_text` and `append_table`. Unlimited-OCR v1 (CPU image) writes one file
+per page:
 
 ```
 <|det|>{label} [x1, y1, x2, y2]<|/det|>{content}

@@ -58,6 +58,14 @@ spec:
               value: "{{ .Values.api.job.ttlSecondsAfterFinished }}"
             - name: OCR_JOB_ACTIVE_DEADLINE
               value: "{{ .Values.api.job.activeDeadlineSeconds }}"
+            - name: OCR_JOB_DEADLINE_BASE_S
+              value: "{{ .Values.api.job.deadlineBaseSeconds }}"
+            - name: OCR_JOB_DEADLINE_PER_PAGE_S
+              value: "{{ .Values.api.job.deadlinePerPageSeconds }}"
+            - name: OCR_JOB_DEADLINE_MAX_S
+              value: "{{ .Values.api.job.deadlineMaxSeconds }}"
+            - name: OCR_SHM_SIZE
+              value: {{ .Values.ocr.shmSize | quote }}
             - name: OCR_POLL_TIMEOUT_SECONDS
               value: "{{ .Values.api.job.pollTimeoutSeconds }}"
             {{- if .Values.api.apiKey }}

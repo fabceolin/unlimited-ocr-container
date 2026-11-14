@@ -1,6 +1,10 @@
 # unlimited-ocr-container
 
-Ready-to-run container images for [baidu/Unlimited-OCR](https://github.com/baidu/Unlimited-OCR).
+Ready-to-run container images for Baidu's [Unlimited-OCR](https://github.com/baidu/Unlimited-OCR) models.
+
+- The GPU image runs [baidu/Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2). It parses a whole PDF in one
+  request, so tables and paragraphs that cross a page break stay together.
+- The CPU image runs [baidu/Unlimited-OCR](https://huggingface.co/baidu/Unlimited-OCR) (v1), one page at a time.
 
 ## Images
 
@@ -23,14 +27,17 @@ GPU:
 
 - Docker with NVIDIA GPU support.
 - NVIDIA Container Toolkit installed on the host.
-- A CUDA-capable NVIDIA GPU with enough VRAM for the model.
+- NVIDIA driver 580 or newer (the image uses CUDA 13.0).
+- An NVIDIA GPU of compute capability 7.5 or newer (Turing and later) with 12 GB or more.
+  Tested on an RTX 3060 12 GB. Pascal cards such as the Tesla P40 are not supported.
 
 CPU:
 
 - Docker.
 - Enough system RAM for the model.
 
-Both images may need Hugging Face access to `baidu/Unlimited-OCR`, depending on your environment.
+Both images download their model from Hugging Face on first use (`baidu/Unlimited-OCR-2` for GPU,
+`baidu/Unlimited-OCR` for CPU) into the `/models` mount. The GPU image pins the model revision.
 
 ## Setup
 
@@ -67,7 +74,7 @@ and DPI; it never includes encoded image content.
 PDF:
 
 ```bash
-docker run --rm --gpus all \
+docker run --rm --gpus all --shm-size 8g \
   -v "$PWD/data:/data:ro" \
   -v "$PWD/outputs:/workspace/outputs" \
   -v "$PWD/log:/workspace/log" \
@@ -75,7 +82,6 @@ docker run --rm --gpus all \
   ghcr.io/say4n/unlimited-ocr-container:gpu \
   --pdf /data/document.pdf \
   --output_dir /workspace/outputs \
-  --concurrency 8 \
   --gpu 0 \
   --image_mode gundam
 ```
@@ -83,7 +89,7 @@ docker run --rm --gpus all \
 Image directory:
 
 ```bash
-docker run --rm --gpus all \
+docker run --rm --gpus all --shm-size 8g \
   -v "$PWD/data:/data:ro" \
   -v "$PWD/outputs:/workspace/outputs" \
   -v "$PWD/log:/workspace/log" \
@@ -91,12 +97,22 @@ docker run --rm --gpus all \
   ghcr.io/say4n/unlimited-ocr-container:gpu \
   --image_dir /data/images \
   --output_dir /workspace/outputs \
-  --concurrency 8 \
   --gpu 0 \
   --image_mode gundam
 ```
 
-Markdown outputs are written to `outputs/`. The SGLang server log is written to `log/sglang_server.log`.
+For a PDF named `document.pdf`, the GPU image writes to `outputs/`:
+
+- `document.v2.md`: the raw model output for the whole document, with `<PAGE>` markers.
+- `document_page_NNNN.md`: the same output split per page.
+- `document.metrics.json`: timings, token counts, retried pages and peak GPU memory.
+
+Convert the output to clean Markdown with `scripts/grounding_to_markdown.py outputs/ --md - --gfm`.
+It joins the tables and paragraphs that the model marks as continued across a page break.
+
+Pages that come back empty or looping are parsed again one by one. `--shm-size 8g` lets the
+server pass image tensors through shared memory; without it the runner falls back to slower
+transfer. The SGLang server log is written to `log/sglang_server.log`.
 
 ## Run with CPU
 
@@ -164,14 +180,20 @@ docker run --rm --gpus all \
 GPU image:
 
 ```text
---pdf PATH                       Convert a PDF to page images and OCR each page.
---image_dir PATH                 OCR every supported image under a directory.
---output_dir PATH                Directory for Markdown output files.
---concurrency N                  Number of concurrent requests to the local SGLang server.
---gpu GPU                        CUDA_VISIBLE_DEVICES value inside the container.
---model_dir MODEL                Hugging Face model ID or local model path.
---image_mode {gundam,base}       Upstream image mode.
+--pdf PATH                       Parse a PDF as one document.
+--image_dir PATH                 Parse every supported image under a directory, one by one.
+--output_dir PATH                Directory for output files.
+--gpu GPU                        CUDA_VISIBLE_DEVICES value for the SGLang server.
+--model_dir MODEL                Hugging Face model ID or local snapshot path.
+--model_revision REV             Model revision used with a model ID (pinned by default).
+--image_mode {gundam,base}       gundam (default) tiles each page at high resolution.
 --server_log PATH                SGLang server log path.
+--page_window N                  Pages per server window (default 3).
+--max_page_tokens N              Output cap per page (default 5000).
+--mem_fraction F                 SGLang static memory fraction (default 0.72, fits 12 GB).
+--retry_mode {gundam,base,off}   Mode for re-parsing empty or looping pages (default gundam).
+--no_decode_cuda_graph           Decode without CUDA graphs (about 7 times slower).
+--concurrency N                  Accepted for compatibility with v1 callers; ignored.
 ```
 
 CPU image:

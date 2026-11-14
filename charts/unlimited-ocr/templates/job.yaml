@@ -112,6 +112,10 @@ spec:
               mountPath: /workspace/log
             - name: models
               mountPath: /models
+            {{- if $isGpu }}
+            - name: dshm
+              mountPath: /dev/shm
+            {{- end }}
       volumes:
         - name: data
           hostPath:
@@ -129,4 +133,11 @@ spec:
           hostPath:
             path: {{ .Values.hostPaths.models }}
             type: DirectoryOrCreate
+        {{- if $isGpu }}
+        # SGLang passes image tensors through /dev/shm; the pod default is 64 MB.
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.ocr.shmSize }}
+        {{- end }}
 {{- end }}

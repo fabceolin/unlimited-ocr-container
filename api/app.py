@@ -4,6 +4,10 @@ POST a PDF to /v1/ocr; this creates a Kubernetes Job identical in shape to the
 one templated by charts/unlimited-ocr/templates/job.yaml, waits for it to
 finish, converts the grounding output to clean Markdown (reusing the same
 converter the local `ocrpdf` wrapper uses), and returns it.
+
+The converter reads both output formats: Unlimited-OCR-2 (one <stem>.v2.md per
+document, with tables and paragraphs merged across page breaks) and v1 (one file
+per page).
 """
 import os
 import shutil
@@ -17,7 +21,7 @@ from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, PlainTextResponse
 from kubernetes import client, config
 
-from grounding_to_markdown import load_pages, to_markdown
+from grounding_to_markdown import read_output
 
 NAMESPACE = os.environ.get("OCR_NAMESPACE", "default")
 IMAGE = os.environ["OCR_IMAGE"]
@@ -38,6 +42,14 @@ MAX_PAGE_PIXELS = os.environ.get("OCR_MAX_PAGE_PIXELS", "25000000")
 HF_HUB_OFFLINE = os.environ.get("OCR_HF_HUB_OFFLINE", "1")
 JOB_TTL_SECONDS = int(os.environ.get("OCR_JOB_TTL_SECONDS", "600"))
 JOB_ACTIVE_DEADLINE = int(os.environ.get("OCR_JOB_ACTIVE_DEADLINE", "1800"))
+# The Job deadline grows with the page count: base + per_page * pages, never below
+# OCR_JOB_ACTIVE_DEADLINE and never above the max. Measured on one RTX 3060
+# (2026-11-14): about 3 min of server start and 8 s per page with Unlimited-OCR-2.
+JOB_DEADLINE_BASE_S = int(os.environ.get("OCR_JOB_DEADLINE_BASE_S", "600"))
+JOB_DEADLINE_PER_PAGE_S = int(os.environ.get("OCR_JOB_DEADLINE_PER_PAGE_S", "20"))
+JOB_DEADLINE_MAX_S = int(os.environ.get("OCR_JOB_DEADLINE_MAX_S", "14400"))
+# SGLang passes image tensors through /dev/shm; the pod default is 64 MB.
+SHM_SIZE = os.environ.get("OCR_SHM_SIZE", "8Gi")
 POLL_TIMEOUT_SECONDS = int(os.environ.get("OCR_POLL_TIMEOUT_SECONDS", "900"))
 API_KEY = os.environ.get("OCR_API_KEY", "")
 
@@ -64,7 +76,24 @@ def check_api_key(x_api_key: Optional[str]):
         raise HTTPException(status_code=401, detail="invalid or missing X-API-Key")
 
 
-def build_job(request_id: str, image_mode: str, concurrency: int):
+def count_pdf_pages(path: Path) -> Optional[int]:
+    """Page count of an uploaded PDF, or None when pypdf cannot read it."""
+    try:
+        from pypdf import PdfReader
+
+        return len(PdfReader(str(path)).pages)
+    except Exception:
+        return None
+
+
+def job_deadline(pages: Optional[int]) -> int:
+    if not pages:
+        return JOB_ACTIVE_DEADLINE
+    scaled = JOB_DEADLINE_BASE_S + JOB_DEADLINE_PER_PAGE_S * pages
+    return min(max(JOB_ACTIVE_DEADLINE, scaled), max(JOB_ACTIVE_DEADLINE, JOB_DEADLINE_MAX_S))
+
+
+def build_job(request_id: str, image_mode: str, concurrency: int, pages: Optional[int] = None):
     args = [
         "--pdf", f"/data/api-{request_id}/input.pdf",
         "--output_dir", f"/workspace/outputs/api-{request_id}",
@@ -91,6 +120,7 @@ def build_job(request_id: str, image_mode: str, concurrency: int):
             client.V1VolumeMount(name="outputs", mount_path="/workspace/outputs"),
             client.V1VolumeMount(name="log", mount_path="/workspace/log"),
             client.V1VolumeMount(name="models", mount_path="/models"),
+            client.V1VolumeMount(name="dshm", mount_path="/dev/shm"),
         ],
     )
     if RUNTIME_CLASS and GPU_COUNT:
@@ -119,6 +149,10 @@ def build_job(request_id: str, image_mode: str, concurrency: int):
                 name="models",
                 host_path=client.V1HostPathVolumeSource(path=HOST_MODELS_DIR, type="DirectoryOrCreate"),
             ),
+            client.V1Volume(
+                name="dshm",
+                empty_dir=client.V1EmptyDirVolumeSource(medium="Memory", size_limit=SHM_SIZE),
+            ),
         ],
     )
     job_name = f"ocr-api-{request_id}"
@@ -130,7 +164,7 @@ def build_job(request_id: str, image_mode: str, concurrency: int):
         spec=client.V1JobSpec(
             backoff_limit=0,
             ttl_seconds_after_finished=JOB_TTL_SECONDS,
-            active_deadline_seconds=JOB_ACTIVE_DEADLINE,
+            active_deadline_seconds=job_deadline(pages),
             template=client.V1PodTemplateSpec(
                 metadata=client.V1ObjectMeta(
                     labels={"app.kubernetes.io/name": "unlimited-ocr-api-job"}
@@ -190,7 +224,8 @@ def submit_job(file: UploadFile, image_mode: str, concurrency: int):
         with (in_dir / "input.pdf").open("wb") as f:
             shutil.copyfileobj(file.file, f)
 
-        job_manifest, job_name = build_job(request_id, image_mode, concurrency)
+        pages = count_pdf_pages(in_dir / "input.pdf")
+        job_manifest, job_name = build_job(request_id, image_mode, concurrency, pages)
         batch_v1.create_namespaced_job(namespace=NAMESPACE, body=job_manifest)
     except Exception:
         shutil.rmtree(in_dir, ignore_errors=True)
@@ -200,14 +235,10 @@ def submit_job(file: UploadFile, image_mode: str, concurrency: int):
 
 
 def read_result(out_dir: Path, raw: bool) -> str:
-    page_files = sorted(out_dir.glob("*_page_*.md"))
-    if not page_files:
+    try:
+        return read_output(out_dir, raw=raw, gfm=True)
+    except FileNotFoundError:
         raise HTTPException(500, "job completed but produced no output")
-
-    if raw:
-        return "\n\n".join(p.read_text(encoding="utf-8") for p in page_files)
-    pages = load_pages([str(out_dir)])
-    return to_markdown(pages, gfm=True)
 
 
 @app.get("/v1/health")

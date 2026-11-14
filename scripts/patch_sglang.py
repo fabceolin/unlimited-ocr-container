@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Patch the Unlimited-OCR-2 SGLang wheel for 12 GB GPUs.
+
+UnlimitedOCRV2ForCausalLM.__init__ calls the v1 parent constructor, which
+builds a full v1 language tower on the GPU, and only then builds the v2 tower.
+Both towers (~5.9 GB each) and the vision encoders are alive at the same time,
+which does not fit in an RTX 3060 (12 GB): model construction fails with CUDA
+OOM before any weight loads. Deleting the v1 tower first keeps one tower alive.
+
+The script fails when the anchor text is not found exactly once, so a new wheel
+cannot be patched silently in the wrong place.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import sglang
+
+TARGET = Path(sglang.__file__).parent / "srt" / "models" / "unlimited_ocr_v2.py"
+ANCHOR = (
+    "        text_config.sparse_attention_config = config.sparse_attention_config\n"
+    "        self.model = UnlimitedOCRV2LanguageModel(\n"
+)
+REPLACEMENT = (
+    "        text_config.sparse_attention_config = config.sparse_attention_config\n"
+    "        # Patched by unlimited-ocr-container: free the v1 tower built by the parent\n"
+    "        # before building the v2 tower, so peak GPU memory holds one tower, not two.\n"
+    "        del self.model\n"
+    "        self.model = UnlimitedOCRV2LanguageModel(\n"
+)
+
+
+def main() -> int:
+    source = TARGET.read_text(encoding="utf-8")
+    count = source.count(ANCHOR)
+    if count != 1:
+        print(f"patch_sglang: anchor found {count} times in {TARGET}; expected 1", file=sys.stderr)
+        return 1
+    TARGET.write_text(source.replace(ANCHOR, REPLACEMENT), encoding="utf-8")
+    print(f"patch_sglang: patched {TARGET}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

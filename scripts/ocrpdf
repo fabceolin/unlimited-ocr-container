@@ -4,7 +4,7 @@
 #   ocrpdf documento.pdf                 # markdown limpo no stdout
 #   ocrpdf - < documento.pdf             # lê o PDF do stdin (útil por SSH)
 #   ocrpdf doc.pdf --html layout.html    # também grava o HTML posicionado
-#   ocrpdf doc.pdf --raw                 # saída crua do modelo (tags <|det|>)
+#   ocrpdf doc.pdf --raw                 # saída crua do modelo (v2: <BLOCK>; v1: <|det|>)
 #
 # Variáveis (com defaults): OCR_IMAGE, OCR_MODELS, OCR_CONVERTER,
 #                           OCR_CONCURRENCY, OCR_IMAGE_MODE
@@ -48,7 +48,7 @@ GPU="$(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits 2>
 GPU="${GPU:-0}"
 echo "ocrpdf: GPU=$GPU imagem=$IMAGE arquivo=$PDF" >&2
 
-docker run --rm --gpus all \
+docker run --rm --gpus all --shm-size 8g \
   -v "$WORK/data:/data:ro" \
   -v "$WORK/outputs:/workspace/outputs" \
   -v "$MODELS:/models" \
@@ -57,7 +57,11 @@ docker run --rm --gpus all \
   --concurrency "$CONCURRENCY" --gpu "$GPU" --image_mode "$MODE" >&2
 
 if [ -n "$RAW" ]; then
-  cat "$WORK"/outputs/*_page_*.md
+  if compgen -G "$WORK/outputs/*.v2.md" >/dev/null; then
+    cat "$WORK"/outputs/*.v2.md
+  else
+    cat "$WORK"/outputs/*_page_*.md
+  fi
 elif [ -n "$WANT_HTML" ]; then
   python3 "$CONVERTER" "$WORK/outputs" --md - --gfm --html "$WANT_HTML"
 else

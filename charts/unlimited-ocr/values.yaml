@@ -25,15 +25,14 @@ gpu:
     # if any GPU on the node fails NVML enumeration (see chart README: this
     # cluster's index 3 / 0000:0C:00.0 intermittently fails with "Unknown Error").
     #
-    # This cluster also mixes GPU generations (4x RTX 3060 + 1x Tesla P40, plus
-    # Ollama permanently reserving the P40 (index 4) outside this pool -- see
-    # ~/src/ollama-k3s. Ollama used to also reserve 1 RTX 3060 (index 0) as a
-    # second card for models too large for the P40's 24GB alone; as of
-    # 2026-08-08 the model in use fits entirely on the P40, so index 0 was
-    # released back to this pool (2026-08-08). The PyTorch build bundled in
-    # the unlimited-ocr image only supports sm_70+, so a Job scheduled onto
-    # the P40 (sm_61) fails with "CUDA error: no kernel image is available
-    # for execution on the device".
+    # This cluster mixes GPU generations: 4x RTX 3060 (sm_86) and 2x Tesla P40
+    # (sm_61). As of 2026-11-14 the Ollama deployments in ~/src/licityeasy pin
+    # both P40s and two RTX 3060s by UUID (NVIDIA_VISIBLE_DEVICES), and the
+    # device plugin covers only the two remaining RTX 3060s (bus 0B and 0C).
+    # Check `nvidia-smi -L` and the device-plugin DaemonSet before changing
+    # this list: indices move when cards are added. The GPU image (CUDA 13,
+    # torch sm_75+) cannot run on a P40: a Job scheduled there fails with
+    # "no kernel image is available for execution on the device".
     #
     # NOTE: the upstream device plugin's per-GPU-model "resources" renaming
     # (matching by product-name pattern) is NOT actually implemented despite
@@ -41,8 +40,11 @@ gpu:
     # "Customizing the 'resources' field is not yet supported in the config.
     # Ignoring..." and silently falls back to a single flat "nvidia.com/gpu"
     # pool covering whatever NVIDIA_VISIBLE_DEVICES exposes. So exclusion has
-    # to happen here, by listing exactly the GPUs this pool should cover. On
-    # this cluster that's the 4 RTX 3060s NOT reserved by Ollama: "0,1,2,3".
+    # to happen here, by listing exactly the GPUs this pool should cover.
+    # On this cluster the live DaemonSet is patched outside Helm by
+    # ~/src/licityeasy/deploy/priming-volume-up.sh to the two RTX 3060 UUIDs;
+    # the ocr-gpu-infra release still records "0,1,2,3". A `helm upgrade
+    # ocr-gpu-infra` reverts that patch.
     visibleDevices: "all"
   runtimeClassName: nvidia
 
@@ -69,24 +71,23 @@ ocr:
   # Path *inside the container* under /data. E.g. document.pdf, or a sub-directory for image_dir mode.
   input: document.pdf
   outputDir: /workspace/outputs
-  # "gundam" (high-res tiling) reliably OOMs on this cluster's 12GB RTX 3060 pool --
-  # the model weights alone take ~10.5GB, leaving no headroom for the vision
-  # encoder's tiled forward pass. "base" (single-resolution, no tiling) fits.
-  imageMode: base
+  # Unlimited-OCR-2 in "gundam" (high-res tiles) fits one 12GB RTX 3060 with the
+  # runner defaults (3-page windows, 0.72 static memory fraction): peak 11.46 GB on
+  # 98- and 86-page editais (2026-11-14). It reads more words than "base" at the
+  # same speed and loops less. (v1 gundam ran out of memory on this pool.)
+  imageMode: gundam
   modelDir: ""
   # GPU-only options (ignored for image.variant=cpu):
-  # concurrency=8 (previous default) reliably kills the SGLang server on any
-  # multi-page document on this cluster's 12GB RTX 3060 pool: the shared KV
-  # cache pool is only ~2.9GB/50801 tokens, and dispatching 8 pages at once
-  # exhausts it -- server dies silently (no traceback, just stops accepting
-  # connections) partway through. concurrency=1 (serial) tested clean on a
-  # 12-page doc; see charts/unlimited-ocr/README.md.
+  # Unlimited-OCR-2 parses the whole PDF in one request, so the runner ignores
+  # concurrency; the flag stays for callers that still send it.
   concurrency: 1
   gpuIndex: "0"
   serverLog: /workspace/log/sglang_server.log
   # Per-page PDF raster ceiling. Pages predicted to exceed it are rendered at
   # a lower DPI; normal pages keep their requested DPI.
   maxPagePixels: "25000000"
+  # In-memory /dev/shm for GPU Jobs; SGLang passes image tensors through it.
+  shmSize: 8Gi
   # CPU-only option (ignored for image.variant=gpu):
   maxLength: ""
   pdfDpi: ""
@@ -149,12 +150,18 @@ api:
       clusterIssuer: letsencrypt-cloudflare
   # Optional shared secret; when set, callers must send header X-API-Key.
   apiKey: ""
-  # See ocr.concurrency above: 8 kills the SGLang server on any multi-page doc here.
+  # See ocr.concurrency above: accepted for compatibility, ignored by the v2 runner.
   concurrency: 1
-  # See ocr.imageMode above: "gundam" OOMs on this cluster's 12GB RTX 3060 pool.
-  imageMode: base
+  # See ocr.imageMode above.
+  imageMode: gundam
   job:
     ttlSecondsAfterFinished: 600
+    # Floor of the per-Job deadline. The API scales it with the page count:
+    # deadlineBaseSeconds + deadlinePerPageSeconds * pages, capped at deadlineMaxSeconds.
+    # Measured: ~3 min server start + ~8 s/page on one RTX 3060.
     activeDeadlineSeconds: 1800
+    deadlineBaseSeconds: 600
+    deadlinePerPageSeconds: 20
+    deadlineMaxSeconds: 14400
     pollTimeoutSeconds: 900
   resources: {}
