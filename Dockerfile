@@ -43,7 +43,8 @@ RUN curl -fsSL -o "/tmp/${SGLANG_WHEEL}" \
   && rm -f "/tmp/${SGLANG_WHEEL}" /tmp/constraints.txt
 
 # Baidu's model build holds two language towers at once and runs out of memory
-# on 12 GB cards; see scripts/patch_sglang.py.
+# on 12 GB cards; see scripts/patch_sglang.py and
+# https://github.com/baidu/Unlimited-OCR/issues/116.
 COPY scripts/patch_sglang.py /tmp/patch_sglang.py
 RUN python /tmp/patch_sglang.py && rm -f /tmp/patch_sglang.py
 

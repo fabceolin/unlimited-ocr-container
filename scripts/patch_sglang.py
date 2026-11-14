@@ -9,6 +9,9 @@ OOM before any weight loads. Deleting the v1 tower first keeps one tower alive.
 
 The script fails when the anchor text is not found exactly once, so a new wheel
 cannot be patched silently in the wrong place.
+
+Reported upstream: https://github.com/baidu/Unlimited-OCR/issues/116. Drop this
+patch when a new wheel builds the v2 tower without the v1 one.
 """
 
 from __future__ import annotations
