@@ -52,6 +52,8 @@ spec:
               value: "{{ .Values.api.concurrency }}"
             - name: OCR_PRIORITY_CLASS
               value: {{ .Values.api.priorityClass | quote }}
+            - name: OCR_API_LOG_DIR
+              value: /log
             - name: OCR_IMAGE_MODE
               value: {{ .Values.api.imageMode }}
             - name: OCR_MAX_PAGE_PIXELS
@@ -89,6 +91,10 @@ spec:
               mountPath: /data
             - name: outputs
               mountPath: /outputs
+            # OCR-SVC-2: the worker's SGLang server log proves that a Job ran after its pod is gone.
+            - name: log
+              mountPath: /log
+              readOnly: true
           {{- with .Values.api.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -101,5 +107,9 @@ spec:
         - name: outputs
           hostPath:
             path: {{ .Values.hostPaths.outputs }}
+            type: DirectoryOrCreate
+        - name: log
+          hostPath:
+            path: {{ .Values.hostPaths.log }}
             type: DirectoryOrCreate
 {{- end }}

@@ -54,6 +54,12 @@ JOB_DEADLINE_MAX_S = int(os.environ.get("OCR_JOB_DEADLINE_MAX_S", "14400"))
 SHM_SIZE = os.environ.get("OCR_SHM_SIZE", "8Gi")
 POLL_TIMEOUT_SECONDS = int(os.environ.get("OCR_POLL_TIMEOUT_SECONDS", "900"))
 API_KEY = os.environ.get("OCR_API_KEY", "")
+# OCR-SVC-2 (docs/spec-ocr-failure-reason-v1.md). /v1/health lists these, so a caller can refuse an
+# image that does not name why a Job failed.
+CAPABILITIES = ["ocr-failure-reason/v1"]
+# The host log dir, mounted read-only into the API pod. gpu_infer.py opens the SGLang server log as soon
+# as the worker container starts, so the file is proof that the Job ran even after its pod is gone.
+LOG_DIR = Path(os.environ.get("OCR_API_LOG_DIR", "/log"))
 
 DATA_DIR = Path("/data")
 OUTPUTS_DIR = Path("/outputs")
@@ -170,6 +176,20 @@ def build_job(request_id: str, image_mode: str, concurrency: int, pages: Optiona
         ),
         spec=client.V1JobSpec(
             backoff_limit=0,
+            # OCR-SVC-2: a preempted or evicted pod fails the Job with reason PodFailurePolicy, not
+            # BackoffLimitExceeded, so the poll can tell a preemption from a broken PDF.
+            pod_failure_policy=client.V1PodFailurePolicy(
+                rules=[
+                    client.V1PodFailurePolicyRule(
+                        action="FailJob",
+                        on_pod_conditions=[
+                            client.V1PodFailurePolicyOnPodConditionsPattern(
+                                type="DisruptionTarget", status="True"
+                            )
+                        ],
+                    )
+                ]
+            ),
             ttl_seconds_after_finished=JOB_TTL_SECONDS,
             active_deadline_seconds=job_deadline(pages),
             template=client.V1PodTemplateSpec(
@@ -218,6 +238,59 @@ def job_phase(job_name: str) -> str:
     return "running" if any(p.status.phase == "Running" for p in pods) else "queued"
 
 
+def _pod_started(pod) -> bool:
+    if pod.status.phase in ("Running", "Succeeded"):
+        return True
+    for cs in pod.status.container_statuses or []:
+        state = cs.state
+        if state is None:
+            continue
+        if state.running is not None:
+            return True
+        if state.terminated is not None and state.terminated.started_at is not None:
+            return True
+    return False
+
+
+def _pod_disrupted(pod) -> bool:
+    return any(
+        c.type == "DisruptionTarget" and c.status == "True" for c in (pod.status.conditions or [])
+    )
+
+
+def job_failure(job_name: str, status) -> dict:
+    """Why a failed Job failed (OCR-SVC-2): a closed `reason` and whether the OCR container ran.
+
+    reason: "preempted" (the pod had condition DisruptionTarget: scheduler preemption or eviction),
+    "deadline_exceeded" (activeDeadlineSeconds), or "error" (any other failure).
+    ran: True when the worker container started, read from the pods or, when the pods are gone,
+    from the SGLang server log that the worker opens at start."""
+    failed = next(
+        (c for c in (status.conditions or []) if c.type == "Failed" and c.status == "True"), None
+    )
+    why = failed.reason if failed is not None else ""
+    pods = core_v1.list_namespaced_pod(namespace=NAMESPACE, label_selector=f"job-name={job_name}").items
+    if why == "PodFailurePolicy" or any(_pod_disrupted(p) for p in pods):
+        reason = "preempted"
+    elif why == "DeadlineExceeded":
+        reason = "deadline_exceeded"
+    else:
+        reason = "error"
+    request_id = job_name.removeprefix("ocr-api-")
+    ran = any(_pod_started(p) for p in pods) or (LOG_DIR / f"sglang-api-{request_id}.log").exists()
+    return {"reason": reason, "ran": ran}
+
+
+def failed_response(request_id: str, job_name: str, status) -> JSONResponse:
+    body = {
+        "request_id": request_id,
+        "status": "failed",
+        "detail": f"OCR job failed: {job_name} (inspect: kubectl logs -n {NAMESPACE} job/{job_name})",
+        **job_failure(job_name, status),
+    }
+    return JSONResponse(body, status_code=502, headers={"X-Request-Id": request_id})
+
+
 def submit_job(file: UploadFile, image_mode: str, concurrency: int):
     """Validate + persist the upload and create the K8s Job. Returns (request_id, job_name, in_dir, out_dir)."""
     if not (file.filename or "").lower().endswith(".pdf"):
@@ -250,7 +323,7 @@ def read_result(out_dir: Path, raw: bool) -> str:
 
 @app.get("/v1/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "capabilities": CAPABILITIES}
 
 
 @app.post("/v1/ocr")
@@ -273,10 +346,9 @@ def ocr(
 
     try:
         wait_for_job(job_name)
-    except JobFailed as e:
-        raise HTTPException(
-            502, f"OCR job failed: {e} (inspect: kubectl logs -n {NAMESPACE} job/{job_name})"
-        )
+    except JobFailed:
+        status = batch_v1.read_namespaced_job_status(name=job_name, namespace=NAMESPACE).status
+        return failed_response(request_id, job_name, status)
     except JobTimeout as e:
         raise HTTPException(504, str(e))
 
@@ -317,7 +389,7 @@ def ocr_async_result(
     """Poll for the result of a job submitted via POST /v1/ocr/async.
     202 {"status": "queued"} while waiting on a free GPU, 202 {"status": "running"}
     once actually processing, 200 with the Markdown once it's done, 502 if the
-    job failed, 404 for an unknown request_id. Only a successful read cleans
+    job failed (OCR-SVC-2: JSON with `reason` and `ran`), 404 for an unknown request_id. Only a successful read cleans
     up the Job and its data (consumed on read); a failure -- either the Job
     itself failing, or it succeeding but producing no output -- leaves both in
     place so `kubectl logs job/<name>` and the raw output dir stay inspectable
@@ -343,8 +415,6 @@ def ocr_async_result(
         )
 
     if status.failed:
-        raise HTTPException(
-            502, f"OCR job failed: {job_name} (inspect: kubectl logs -n {NAMESPACE} job/{job_name})"
-        )
+        return failed_response(request_id, job_name, status)
 
     return JSONResponse({"request_id": request_id, "status": job_phase(job_name)}, status_code=202)

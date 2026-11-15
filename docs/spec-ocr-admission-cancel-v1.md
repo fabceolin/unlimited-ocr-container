@@ -1,7 +1,9 @@
 ---
 id: OCR-SVC-1
 title: Deliver authenticated admission and cancellation contract v1
-status: planned
+status: superseded
+superseded_by: OCR-SVC-2 (docs/spec-ocr-failure-reason-v1.md)
+superseded_on: 2026-11-14
 owner: Fabricio
 repository: fabceolin/unlimited-ocr-container
 baseline_commit: 0122ed1904fa6b404fec19362f495c7420796b66
@@ -11,6 +13,12 @@ created: 2026-08-17
 ---
 
 # OCR-SVC-1 — Deliver authenticated admission and cancellation contract v1
+
+> **Superseded on 2026-11-14 by OCR-SVC-2** (`spec-ocr-failure-reason-v1.md`). LicitaEasy corrected Epic 77
+> (`licityeasy:_bmad-output/planning-artifacts/sprint-change-proposal-2026-11-14-epic-77-ocr-por-preempcao.md`):
+> Kubernetes preemption is the only priority guarantee, so the consumer needs no admission and no cancel. The
+> scheduling part of this spec (the opportunistic PriorityClass and zero grace on service-created Jobs) is
+> delivered in `665b5bf`. The rest of this document is history and is not to be implemented.
 
 ## Purpose
 
