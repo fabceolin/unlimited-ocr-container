@@ -5,6 +5,7 @@ WORKDIR /app
 COPY api/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY scripts/loop_guard.py /app/loop_guard.py
 COPY scripts/grounding_to_markdown.py /app/grounding_to_markdown.py
 COPY api/app.py /app/app.py
 

@@ -82,6 +82,28 @@ class ReadOutputTests(unittest.TestCase):
                 g2m.read_output(Path(tmp))
 
 
+class LoopCutTests(unittest.TestCase):
+    LOOP = "<BLOCK>text[1, 100, 9, 120]<FORK>Gerência de Contratos. " + "Ajuste " * 40 + "Aju"
+
+    def test_a_loop_keeps_one_copy_and_marks_its_page(self):
+        doc = page(1, "<BLOCK>text[1, 50, 9, 60]<FORK>Primeira página.") + page(2, self.LOOP)
+        md = g2m.v2_to_markdown(g2m.parse_v2_document(doc))
+        self.assertIn("Gerência de Contratos. Ajuste", md)
+        self.assertEqual(md.count("Ajuste"), 1)
+        self.assertEqual(md.count(g2m.LOOP_CUT_NOTE), 1)
+        self.assertLess(md.index("<!-- página 2 -->"), md.index(g2m.LOOP_CUT_NOTE))
+
+    def test_a_page_without_a_loop_has_no_note(self):
+        md = g2m.v2_to_markdown(g2m.parse_v2_document(page(1, "<BLOCK>text[1, 50, 9, 60]<FORK>Texto.")))
+        self.assertNotIn(g2m.LOOP_CUT_NOTE, md)
+
+    def test_raw_output_keeps_the_loop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "input.v2.md").write_text(page(1, self.LOOP), encoding="utf-8")
+            self.assertEqual(g2m.read_output(Path(tmp), raw=True).count("Ajuste"), 40)
+            self.assertEqual(g2m.read_output(Path(tmp)).count("Ajuste"), 1)
+
+
 class PageProblemTests(unittest.TestCase):
     def test_clean_page_has_no_problem(self):
         body = HEADER + "<BLOCK>text[1, 1, 9, 9]<FORK>" + " ".join(f"palavra{i}" for i in range(300))
@@ -98,6 +120,20 @@ class PageProblemTests(unittest.TestCase):
         body = "<BLOCK>text[1, 1, 9, 9]<FORK>As pais adivos" + "肖" * 600 + "<table><tr>" + "<td></td>" * 400
         self.assertEqual(gpu_infer.page_problem(body), "loop")
 
+    def test_a_phrase_repeated_across_a_page_is_not_a_loop(self):
+        # F01565: "companhia de tecnologia da informação do estado de" eleven times, each in its own act.
+        acts = "".join(
+            f"<BLOCK>text[1, {i}, 9, {i + 1}]<FORK>Extrato {i}. Contratante: Companhia de Tecnologia da "
+            f"Informação do Estado de Minas Gerais. Objeto: serviço {i}; valor R$ {i},00.\n"
+            for i in range(11)
+        )
+        self.assertIsNone(gpu_infer.page_problem(acts))
+
+    def test_a_run_of_empty_blocks_is_a_loop(self):
+        # F01466: empty text blocks whose box moves down 6 points each time, to the page cap.
+        empty = "".join(f"<BLOCK>text[210, {y}, 275, {y + 6}]<FORK>\n" for y in range(100, 700, 6))
+        self.assertEqual(gpu_infer.page_problem("<BLOCK>text[1, 1, 9, 9]<FORK>Portaria 12.\n" + empty), "loop")
+
     def test_split_pages_ignores_text_before_first_marker_only_when_blank(self):
         self.assertEqual(gpu_infer.split_pages("<PAGE>a<PAGE>b"), ["a", "b"])
         self.assertEqual(gpu_infer.split_pages("x<PAGE>b"), ["x", "b"])
@@ -110,6 +146,15 @@ class RunnerArgsTests(unittest.TestCase):
              "--concurrency", "8", "--gpu", "0", "--server_log", "/l/s.log"]
         )
         self.assertEqual((args.image_mode, args.concurrency, args.gpu), ("base", 8, "0"))
+
+    def test_payload_asks_the_server_to_end_a_periodic_tail(self):
+        args = gpu_infer.parse_args(["--pdf", "x.pdf"])
+        params = gpu_infer.build_payload(args, [{}, {}], "processor", "gundam")["custom_params"]
+        self.assertEqual(
+            (params["rep_min_pattern_size"], params["rep_max_pattern_size"], params["rep_min_count"]), (1, 64, 30)
+        )
+        # The patched server turns the page on a periodic tail, so EOS cannot end a window early.
+        self.assertEqual(params["page_token_id"], gpu_infer.PAGE_TOKEN_ID)
 
     def test_defaults_fit_a_12gb_card(self):
         args = gpu_infer.parse_args(["--pdf", "x.pdf"])

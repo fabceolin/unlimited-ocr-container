@@ -34,11 +34,11 @@ import subprocess
 import sys
 import threading
 import time
-import zlib
 from pathlib import Path
 
 import requests
 
+from loop_guard import cut_loops, has_loop
 from pdf_raster import configured_max_page_pixels, pdf_to_images
 
 MODEL_ID = "baidu/Unlimited-OCR-2"
@@ -53,14 +53,14 @@ MIN_SHM_BYTES = 2 * 1024**3
 BLOCK_RE = re.compile(r"<BLOCK>\s*([a-z_]+)(?:<LEVEL\d+>)?\s*\[[\d,\s]+\]\s*<FORK>")
 WORD_RE = re.compile(r"\w+", re.U)
 CHROME_LABELS = {"header", "footer", "page_number"}
-LOOP_NGRAM = 8
-LOOP_MIN_REPEATS = 6
-# Degenerate output compresses far better than text. On a 98-page edital the
-# two looping pages compressed to 0.030 and 0.066 and normal pages to 0.359 or
-# more. This also catches loops that the word check misses: runs of one CJK
-# character, runs of empty <td></td> cells.
-LOOP_MAX_ZLIB_RATIO = 0.15
-LOOP_MIN_BYTES = 1500
+# Server stop for a tail that repeats one unit of 1 to 64 tokens 30 times in a row. The patched
+# processor (scripts/patch_sglang.py) ends the page there, as the page cap does. 30 copies stay
+# above what a normal page repeats (8 text units, 12 markup units in a row, measured on 611
+# pages on 2026-12-12) and at or above loop_guard's own threshold (20), so the API still cuts
+# the copies that the stop leaves.
+REP_MIN_PATTERN_TOKENS = 1
+REP_MAX_PATTERN_TOKENS = 64
+REP_MIN_COUNT = 30
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -90,6 +90,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--port", type=int, default=10000)
     p.add_argument("--server_timeout", type=int, default=900)
     p.add_argument("--request_timeout", type=int, default=14400)
+    p.add_argument("--deadline_s", type=int, default=0,
+                   help="Job deadline, seconds from the runner start; no retry starts near it (0: none)")
     return p.parse_args(argv)
 
 
@@ -112,16 +114,9 @@ def page_problem(body: str) -> str | None:
     words = WORD_RE.findall(re.sub(r"<[^>]+>", " ", content).lower())
     if not words:
         return "empty"
-    raw = body.encode("utf-8")
-    if len(raw) >= LOOP_MIN_BYTES and len(zlib.compress(raw, 9)) / len(raw) < LOOP_MAX_ZLIB_RATIO:
-        return "loop"
-    counts: dict[tuple, int] = {}
-    for i in range(len(words) - LOOP_NGRAM + 1):
-        key = tuple(words[i : i + LOOP_NGRAM])
-        counts[key] = counts.get(key, 0) + 1
-        if counts[key] >= LOOP_MIN_REPEATS:
-            return "loop"
-    return None
+    # loop_guard holds the calibration. The rules it replaced (a word 8-gram seen 6 times, zlib
+    # ratio < 0.15) also flagged 14 normal pages of 609 that repeat a phrase across a page.
+    return "loop" if has_loop(body) else None
 
 
 # --- GPU memory telemetry ----------------------------------------------------
@@ -248,14 +243,26 @@ def stop_server(proc: subprocess.Popen) -> None:
 
 # --- requests ----------------------------------------------------------------
 
+def jpeg_part(image, quality: int) -> dict:
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, format="JPEG", quality=quality)
+    data = base64.b64encode(buf.getvalue()).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}
+
+
 def image_part(path: str, quality: int) -> dict:
     from PIL import Image
 
     with Image.open(path) as image:
-        buf = io.BytesIO()
-        image.convert("RGB").save(buf, format="JPEG", quality=quality)
-    data = base64.b64encode(buf.getvalue()).decode("ascii")
-    return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}
+        return jpeg_part(image, quality)
+
+
+def part_image(part: dict):
+    """The page image of a request part."""
+    from PIL import Image
+
+    data = part["image_url"]["url"].split(",", 1)[1]
+    return Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
 
 
 def pdf_parts(pdf: str, dpi: int, quality: int) -> list[dict]:
@@ -288,6 +295,9 @@ def build_payload(args: argparse.Namespace, parts: list[dict], ngram_processor: 
             "page_token_id": PAGE_TOKEN_ID,
             "eos_token_id": EOS_TOKEN_ID,
             "max_page_tokens": args.max_page_tokens,
+            "rep_min_pattern_size": REP_MIN_PATTERN_TOKENS,
+            "rep_max_pattern_size": REP_MAX_PATTERN_TOKENS,
+            "rep_min_count": REP_MIN_COUNT,
         },
         "stream": True,
         "stream_options": {"include_usage": True},
@@ -331,8 +341,129 @@ def stream_request(base_url: str, payload: dict, timeout: int, progress: bool = 
     return {"text": "".join(chunks), "elapsed_s": round(time.monotonic() - t0, 1), "usage": usage}
 
 
-def retry_pages(args, base_url, parts, bodies, ngram_processor) -> list[dict]:
-    """Parse each failed page alone and keep the result when it is better."""
+# --- second reading of a looping page ------------------------------------------
+
+# A looping page loses the text after the loop. Read again in parts, a part loops less often and
+# loses less: on 7 dense gazette pages (2026-12-12) the median recall went from 0.404 (whole page)
+# to 0.701 (horizontal halves) and 0.632 (vertical halves at the column gutter); the better of the
+# two, by page, 0.851. The plans run in this order; the first one without a loop ends the retry.
+LOOP_RETRY_PLANS = ("H", "V")
+# Worst case of one part: it runs to the page cap (12,000 tokens, about 75 s on an RTX 3060).
+PART_WORST_S = 80
+# Job time kept free for what the runner does not see: scheduling, image pull, writing outputs.
+DEADLINE_MARGIN_S = 300
+START = time.monotonic()
+
+_BOX_RE = re.compile(r"(<BLOCK>\s*[a-z_]+(?:<LEVEL\d+>)?\s*)\[(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\]")
+
+
+def _blank_middle(profile, lo: int, hi: int, limit: float) -> int | None:
+    """Middle of the widest run of profile <= limit in [lo, hi), the nearest to the centre on a tie."""
+    runs, start = [], None
+    for i in range(lo, hi + 1):
+        blank = i < hi and profile[i] <= limit
+        if blank and start is None:
+            start = i
+        elif not blank and start is not None:
+            runs.append((start, i - 1))
+            start = None
+    if not runs:
+        return None
+    centre = (lo + hi) / 2
+    first, last = max(runs, key=lambda r: (r[1] - r[0], -abs((r[0] + r[1]) / 2 - centre)))
+    return (first + last) // 2
+
+
+def crop_boxes(image, plan: str) -> list[tuple[int, int, int, int]] | None:
+    """Boxes that cut a page in parts: "H" two halves at a blank band, "V" two halves at the
+    column gutter, "Q" each of those columns in two. None when the page has no gutter for V or Q."""
+    import numpy as np
+
+    ink = np.asarray(image.convert("L")) < 128
+    h, w = ink.shape
+
+    def blank_row(x0: int, x1: int) -> int:
+        rows = np.convolve(ink[:, x0:x1].sum(axis=1), np.ones(15) / 15, mode="same")
+        lo, hi = int(h * 0.35), int(h * 0.65)
+        return _blank_middle(rows, lo, hi, float(rows[lo:hi].min()))
+
+    if plan == "H":
+        y = blank_row(0, w)
+        return [(0, 0, w, y), (0, y, w, h)]
+    columns = np.convolve(ink.sum(axis=0), np.ones(9) / 9, mode="same")
+    x = _blank_middle(columns, int(w * 0.35), int(w * 0.65), 0.01 * h)
+    if x is None:
+        return None
+    if plan == "V":
+        return [(0, 0, x, h), (x, 0, w, h)]
+    boxes = []
+    for x0, x1 in ((0, x), (x, w)):
+        y = blank_row(x0, x1)
+        boxes += [(x0, 0, x1, y), (x0, y, x1, h)]
+    return boxes
+
+
+def remap_body(body: str, box: tuple[int, int, int, int], page_size: tuple[int, int]) -> str:
+    """Move the 0-999 block boxes of a part to the 0-999 frame of its page."""
+    x0, y0, x1, y1 = box
+    width, height = page_size
+    sx, sy = (x1 - x0) / width, (y1 - y0) / height
+    ox, oy = x0 / width * 999, y0 / height * 999
+
+    def move(m: re.Match) -> str:
+        a, b, c, d = (int(m.group(i)) for i in range(2, 6))
+        return f"{m.group(1)}[{round(ox + a * sx)}, {round(oy + b * sy)}, {round(ox + c * sx)}, {round(oy + d * sy)}]"
+
+    return _BOX_RE.sub(move, body)
+
+
+def useful_words(body: str) -> int:
+    """Words of a page body without block markup, with each loop counted once."""
+    text, _ = cut_loops(BLOCK_RE.sub("\n", body))
+    return len(WORD_RE.findall(re.sub(r"<[^>]+>", " ", text)))
+
+
+def read_crops(args, base_url, image, boxes, ngram_processor) -> tuple[str, float]:
+    """Parse each part alone; return the parts' bodies in page coordinates, joined, and the time."""
+    bodies, elapsed = [], 0.0
+    for box in boxes:
+        payload = build_payload(args, [jpeg_part(image.crop(box), args.jpeg_quality)], ngram_processor, args.retry_mode)
+        result = stream_request(base_url, payload, args.request_timeout)
+        elapsed += result["elapsed_s"]
+        pages = split_pages(result["text"])
+        bodies.append(remap_body(pages[0] if pages else "", box, image.size))
+    return "\n".join(bodies), round(elapsed, 1)
+
+
+def retry_loop_page(args, base_url, part, body, ngram_processor, deadline_at: float) -> tuple[str | None, dict]:
+    """Read a looping page again in parts. Return the best new body, or None, and a log entry."""
+    entry: dict = {"words_before": useful_words(body), "tried": []}
+    image = part_image(part)
+    best, best_words = None, entry["words_before"]
+    for plan in LOOP_RETRY_PLANS:
+        boxes = crop_boxes(image, plan)
+        if boxes is None:
+            continue
+        if time.monotonic() + PART_WORST_S * len(boxes) > deadline_at:
+            entry["skipped"] = "no time left"
+            break
+        new_body, elapsed = read_crops(args, base_url, image, boxes, ngram_processor)
+        words, looping = useful_words(new_body), has_loop(new_body)
+        entry["tried"].append({"plan": plan, "s": elapsed, "words": words, "loop": looping})
+        if words > best_words:
+            best, best_words, entry["plan"] = new_body, words, plan
+        if not looping:
+            break
+    entry.update(words_after=best_words, accepted=best is not None)
+    return best, entry
+
+
+def retry_pages(args, base_url, parts, bodies, ngram_processor, deadline_at: float = float("inf")) -> list[dict]:
+    """Parse each failed page again and keep the result when it is better.
+
+    An empty page is parsed again whole. A looping page is parsed again in parts (retry_loop_page).
+    No retry starts when its worst case would pass deadline_at.
+    """
     log = []
     for index, body in enumerate(bodies):
         reason = page_problem(body)
@@ -340,16 +471,24 @@ def retry_pages(args, base_url, parts, bodies, ngram_processor) -> list[dict]:
             continue
         entry = {"page": index + 1, "reason": reason, "mode": args.retry_mode}
         try:
-            payload = build_payload(args, [parts[index]], ngram_processor, args.retry_mode)
-            result = stream_request(base_url, payload, args.request_timeout)
-            retried = split_pages(result["text"])
-            new_body = retried[0] if retried else ""
-            new_problem = page_problem(new_body)
-            entry.update({"elapsed_s": result["elapsed_s"], "retry_problem": new_problem})
-            # Keep the retry unless it is as bad as the first pass.
-            entry["accepted"] = new_problem is None or (reason == "empty" and new_problem == "loop")
-            if entry["accepted"]:
-                bodies[index] = new_body
+            if reason == "loop":
+                new_body, detail = retry_loop_page(args, base_url, parts[index], body, ngram_processor, deadline_at)
+                entry.update(detail)
+                if new_body is not None:
+                    bodies[index] = new_body
+            elif time.monotonic() + PART_WORST_S > deadline_at:
+                entry.update({"skipped": "no time left", "accepted": False})
+            else:
+                payload = build_payload(args, [parts[index]], ngram_processor, args.retry_mode)
+                result = stream_request(base_url, payload, args.request_timeout)
+                retried = split_pages(result["text"])
+                new_body = retried[0] if retried else ""
+                new_problem = page_problem(new_body)
+                entry.update({"elapsed_s": result["elapsed_s"], "retry_problem": new_problem})
+                # Keep the retry unless it is as bad as the first pass.
+                entry["accepted"] = new_problem is None or new_problem == "loop"
+                if entry["accepted"]:
+                    bodies[index] = new_body
         except Exception as exc:
             entry.update({"error": repr(exc), "accepted": False})
         print(f"retry: {entry}", flush=True)
@@ -377,7 +516,8 @@ def parse_pdf(args, base_url, ngram_processor, out_dir: Path) -> dict:
 
     t_retry = time.monotonic()
     if args.retry_mode != "off" and len(bodies) == len(parts):
-        metrics["retries"] = retry_pages(args, base_url, parts, bodies, ngram_processor)
+        deadline_at = START + args.deadline_s - DEADLINE_MARGIN_S if args.deadline_s > 0 else float("inf")
+        metrics["retries"] = retry_pages(args, base_url, parts, bodies, ngram_processor, deadline_at)
     metrics["retry_s"] = round(time.monotonic() - t_retry, 1)
     metrics["final_problems"] = {i + 1: p for i, b in enumerate(bodies) if (p := page_problem(b))}
 

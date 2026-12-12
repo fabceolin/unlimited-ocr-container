@@ -119,6 +119,8 @@ def build_job(request_id: str, image_mode: str, concurrency: int, pages: Optiona
             "--server_log", f"/workspace/log/sglang-api-{request_id}.log",
             "--max_page_tokens", MAX_PAGE_TOKENS,
             "--page_window", PAGE_WINDOW,
+            # The runner starts no retry that would pass the deadline: a killed Job loses the document.
+            "--deadline_s", str(job_deadline(pages)),
         ]
 
     container = client.V1Container(

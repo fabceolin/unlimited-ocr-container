@@ -110,9 +110,28 @@ For a PDF named `document.pdf`, the GPU image writes to `outputs/`:
 Convert the output to clean Markdown with `scripts/grounding_to_markdown.py outputs/ --md - --gfm`.
 It joins the tables and paragraphs that the model marks as continued across a page break.
 
-Pages that come back empty or looping are parsed again one by one. `--shm-size 8g` lets the
+Pages that come back empty are parsed again one by one. `--shm-size 8g` lets the
 server pass image tensors through shared memory; without it the runner falls back to slower
 transfer. The SGLang server log is written to `log/sglang_server.log`.
+
+### Repetition loops
+
+On dense pages the model can write one unit again and again (`Ajuste Ajuste ...`, `000.000.`,
+empty table rows, empty blocks) until the page cap stops it. The text after the loop point is
+lost. The n-gram ban of the server does not stop a loop: it only shifts its phase
+([upstream issue 55](https://github.com/baidu/Unlimited-OCR/issues/55)). Three layers handle it:
+
+1. The server stops a tail that repeats one unit of 1 to 64 tokens 30 times in a row
+   (`rep_*` params). The patched processor ends the page there, as the page cap does: it turns
+   the page while the window has pages left, so a loop on page 1 does not lose page 2.
+2. The runner reads a looping page again in parts: horizontal halves, then vertical halves at
+   the column gutter, and keeps the reading with the most words. A part loops less often and
+   loses less. No retry starts when its worst case would pass `--deadline_s`.
+3. The Markdown converter (and the API) keeps the first copy of each loop that remains and
+   writes `<!-- laço do OCR cortado nesta página -->` after the page marker. The raw output
+   (`raw=true`) keeps the loop.
+
+`scripts/loop_guard.py` holds the detector and its calibration on 611 pages.
 
 ## Run with CPU
 
@@ -192,6 +211,7 @@ GPU image:
 --max_page_tokens N              Output cap per page (default 12000).
 --mem_fraction F                 SGLang static memory fraction (default 0.72, fits 12 GB).
 --retry_mode {gundam,base,off}   Mode for re-parsing empty or looping pages (default gundam).
+--deadline_s N                   Job deadline in seconds; no retry starts near it (default 0: none).
 --no_decode_cuda_graph           Decode without CUDA graphs (about 7 times slower).
 --concurrency N                  Accepted for compatibility with v1 callers; ignored.
 ```

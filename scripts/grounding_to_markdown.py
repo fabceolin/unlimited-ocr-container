@@ -38,6 +38,8 @@ import re
 import sys
 from pathlib import Path
 
+from loop_guard import cut_blocks
+
 V2_SUFFIX = ".v2.md"
 V2_PAGE_MARKER = "<PAGE>"
 V2_BLOCK_RE = re.compile(
@@ -45,6 +47,9 @@ V2_BLOCK_RE = re.compile(
     re.S,
 )
 CHROME_LABELS = ("header", "footer", "page_number")
+# Written after the page marker when a repetition loop of the OCR was cut on that page: the page
+# lost the text after the loop. The raw output (raw=True) keeps the loop.
+LOOP_CUT_NOTE = "<!-- laço do OCR cortado nesta página -->"
 TABLE_ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
 TABLE_CELL_RE = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.S | re.I)
 
@@ -116,6 +121,9 @@ def to_markdown(pages, gfm=False):
     out = []
     for pageno, blocks in pages:
         out.append(f"\n\n---\n\n<!-- página {pageno} -->\n")
+        blocks, cut = cut_blocks(blocks)
+        if cut:
+            out.append(LOOP_CUT_NOTE + "\n")
         para = []
 
         def flush():
@@ -215,6 +223,9 @@ def v2_to_markdown(pages, gfm=False):
     open_text = None  # index in items of a cross_text paragraph waiting for its rest
     for pageno, blocks in pages:
         items.append(f"<!-- página {pageno} -->")
+        blocks, cut = cut_blocks(blocks)
+        if cut:
+            items.append(LOOP_CUT_NOTE)
         for b in blocks:
             label, content = b["label"], b["content"]
             if label in CHROME_LABELS:

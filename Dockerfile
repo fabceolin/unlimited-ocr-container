@@ -42,15 +42,18 @@ RUN curl -fsSL -o "/tmp/${SGLANG_WHEEL}" \
        "/tmp/${SGLANG_WHEEL}" pymupdf==1.27.2.2 fastokens==0.3.2 \
   && rm -f "/tmp/${SGLANG_WHEEL}" /tmp/constraints.txt
 
-# Baidu's model build holds two language towers at once and runs out of memory
-# on 12 GB cards; see scripts/patch_sglang.py and
-# https://github.com/baidu/Unlimited-OCR/issues/116.
-COPY scripts/patch_sglang.py /tmp/patch_sglang.py
-RUN python /tmp/patch_sglang.py && rm -f /tmp/patch_sglang.py
+# Two patches, see scripts/patch_sglang.py: Baidu's model build holds two language
+# towers at once and runs out of memory on 12 GB cards
+# (https://github.com/baidu/Unlimited-OCR/issues/116), and the periodic-tail stop
+# ends the whole window instead of the page. The check runs the patched stop on the CPU.
+COPY scripts/patch_sglang.py scripts/check_patched_sglang.py /tmp/
+RUN python /tmp/patch_sglang.py && CUDA_VISIBLE_DEVICES= python /tmp/check_patched_sglang.py \
+  && rm -f /tmp/patch_sglang.py /tmp/check_patched_sglang.py
 
 COPY scripts/entrypoint.sh /usr/local/bin/unlimited-ocr
 COPY scripts/gpu_infer.py /usr/local/bin/unlimited-ocr-gpu
 COPY scripts/pdf_raster.py /usr/local/bin/pdf_raster.py
+COPY scripts/loop_guard.py /usr/local/bin/loop_guard.py
 RUN chmod +x /usr/local/bin/unlimited-ocr /usr/local/bin/unlimited-ocr-gpu \
   && mkdir -p /workspace /models/huggingface \
   && chmod -R 777 /models

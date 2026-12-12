@@ -37,3 +37,14 @@ def test_job_cpu_nao_passa_argumento_so_da_gpu(monkeypatch):
     assert "--max_page_tokens" not in args
     assert "--page_window" not in args
 
+
+
+def test_job_gpu_passa_o_prazo_do_job_ao_runner(monkeypatch):
+    # O runner não começa uma releitura que passaria do prazo: o Job morto perde o documento inteiro.
+    for key in ("OCR_MAX_PAGE_TOKENS", "OCR_PAGE_WINDOW"):
+        monkeypatch.delenv(key, raising=False)
+    app = _recarregar(monkeypatch, **GPU_ENV)
+    job, _ = app.build_job("r1", "gundam", 1, pages=90)
+    args = job.spec.template.spec.containers[0].args
+    assert _valor(args, "--deadline_s") == str(job.spec.active_deadline_seconds)
+    assert job.spec.active_deadline_seconds == app.job_deadline(90)
