@@ -56,3 +56,36 @@ Findings that shaped the runner defaults:
 - A page that loops until the page cap makes the next page come out empty. The
   runner parses such pages again one by one; a retried page loses its link to
   the previous page.
+
+## Results that raised the page cap to 12000 tokens (2026-12-12)
+
+One RTX 3060 12 GB, image `unlimited-ocr-gpu:5d0a110`. The old settings are a cap of 5000 tokens per page and
+3-page windows; the new settings are 12000 tokens and 2-page windows. Two 12000-token pages fit the KV pool of
+31264 tokens; three do not.
+
+Gazette pages from the Jornal Minas Gerais. Each page was rasterized at 200 dpi, as `pdf_parts` does, and sent
+with `--image_dir`, one page per request:
+
+| Set | Cap 5000 | Cap 12000 |
+|---|---|---|
+| 15 dense pages with a text layer: median recall | 0.387 | 0.461 (no page lower) |
+| Same 15 pages: pages that end in a loop | 4 | 10 |
+| 32 scanned pages: words without the loop tail | 52,594 | 86,651 |
+| Time of a page that runs to the cap | 26 s | 62 s |
+
+Editais, `--pdf` with 2-page windows (the API path):
+
+| Edital | Cap 5000 (row above) | Cap 12000 |
+|---|---|---|
+| real-saude-ciruspar (98 p.) | recall 0.993, precision 0.916, seq 0.898 | recall 0.9937, precision 0.9157, seq 0.8975; first pass 705.5 s, no retry |
+| real-infra-tcero (86 p.) | recall 0.874, precision 0.948, seq 0.916 | recall 0.8721, precision 0.8786, seq 0.9158; first pass 691.6 s, retry 137 s |
+
+The precision of real-infra-tcero falls because of page 57, an A0 drawing: it loops to the cap and gives 3992
+words that are not in the reference. Without pages 55 to 58, precision is 0.9647 and recall is 0.9549.
+
+Findings:
+
+- A dense gazette page needs about 9300 tokens. With the 5000 cap, 14 of 23 scanned pages without a loop stopped
+  in the middle of a word.
+- With more budget, the model reaches loops that the old cap cut before they started. The loop is now the main
+  loss of text. The next change is to stop the generation when the tail of a page repeats.
