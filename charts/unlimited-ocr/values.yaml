@@ -156,6 +156,11 @@ api:
   priorityClass: licityeasy-ocr-opportunistic
   # See ocr.imageMode above.
   imageMode: gundam
+  # Per-page output cap and pages per server window of each GPU Job. Change them together:
+  # 2 pages of 12000 tokens fit the KV pool of an RTX 3060 (31264 tokens), 3 pages do not.
+  # A dense gazette page needs ~9300 tokens; the old cap of 5000 cut it mid-word (2026-12-12).
+  maxPageTokens: 12000
+  pageWindow: 2
   job:
     ttlSecondsAfterFinished: 600
     # Floor of the per-Job deadline. The API scales it with the page count:

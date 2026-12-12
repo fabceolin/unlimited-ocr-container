@@ -56,6 +56,10 @@ spec:
               value: /log
             - name: OCR_IMAGE_MODE
               value: {{ .Values.api.imageMode }}
+            - name: OCR_MAX_PAGE_TOKENS
+              value: "{{ .Values.api.maxPageTokens }}"
+            - name: OCR_PAGE_WINDOW
+              value: "{{ .Values.api.pageWindow }}"
             - name: OCR_MAX_PAGE_PIXELS
               value: {{ .Values.ocr.maxPagePixels | quote }}
             - name: OCR_JOB_TTL_SECONDS

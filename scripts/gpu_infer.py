@@ -78,8 +78,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--server_log", default="/workspace/log/sglang_server.log")
     p.add_argument("--dpi", type=int, default=200)
     p.add_argument("--jpeg_quality", type=int, default=92)
-    p.add_argument("--page_window", type=int, default=3, help="Pages per server window")
-    p.add_argument("--max_page_tokens", type=int, default=5000, help="Per-page output cap")
+    # Change the two together: 2 pages of 12000 tokens fit the KV pool of an RTX 3060 (31264 tokens).
+    p.add_argument("--page_window", type=int, default=2, help="Pages per server window")
+    p.add_argument("--max_page_tokens", type=int, default=12000, help="Per-page output cap")
     p.add_argument("--mem_fraction", type=float, default=0.72, help="SGLang --mem-fraction-static")
     p.add_argument("--prefetch_mb", type=int, default=256, help="GPU MB for early-encoded next-window pages")
     p.add_argument("--max_running_requests", type=int, default=4)

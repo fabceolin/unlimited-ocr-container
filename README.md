@@ -188,8 +188,8 @@ GPU image:
 --model_revision REV             Model revision used with a model ID (pinned by default).
 --image_mode {gundam,base}       gundam (default) tiles each page at high resolution.
 --server_log PATH                SGLang server log path.
---page_window N                  Pages per server window (default 3).
---max_page_tokens N              Output cap per page (default 5000).
+--page_window N                  Pages per server window (default 2; change it with the cap).
+--max_page_tokens N              Output cap per page (default 12000).
 --mem_fraction F                 SGLang static memory fraction (default 0.72, fits 12 GB).
 --retry_mode {gundam,base,off}   Mode for re-parsing empty or looping pages (default gundam).
 --no_decode_cuda_graph           Decode without CUDA graphs (about 7 times slower).

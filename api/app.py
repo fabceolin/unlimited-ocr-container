@@ -37,6 +37,11 @@ HOST_MODELS_DIR = os.environ["OCR_HOST_MODELS_DIR"]
 DEFAULT_CONCURRENCY = os.environ.get("OCR_CONCURRENCY", "8")
 DEFAULT_IMAGE_MODE = os.environ.get("OCR_IMAGE_MODE", "gundam")
 MAX_PAGE_PIXELS = os.environ.get("OCR_MAX_PAGE_PIXELS", "25000000")
+# Per-page output cap and pages per server window, passed to every GPU Job. A dense gazette page needs
+# about 9300 tokens; the old cap of 5000 cut it in the middle of a word (2026-12-12). Change the two
+# together: 2 pages of 12000 tokens fit the KV pool of an RTX 3060 (31264 tokens), 3 pages do not.
+MAX_PAGE_TOKENS = os.environ.get("OCR_MAX_PAGE_TOKENS", "12000")
+PAGE_WINDOW = os.environ.get("OCR_PAGE_WINDOW", "2")
 # Keep the job on the model snapshot already in the /models cache. Without this, every job asks the
 # Hugging Face hub for baidu/Unlimited-OCR "main"; on 2026-10-14 upstream commit 8249d20b renamed
 # model_type to "unlimited_ocr", which the SGLang build pinned in the image does not know, so every job
@@ -112,6 +117,8 @@ def build_job(request_id: str, image_mode: str, concurrency: int, pages: Optiona
             "--concurrency", str(concurrency),
             "--gpu", "0",
             "--server_log", f"/workspace/log/sglang-api-{request_id}.log",
+            "--max_page_tokens", MAX_PAGE_TOKENS,
+            "--page_window", PAGE_WINDOW,
         ]
 
     container = client.V1Container(

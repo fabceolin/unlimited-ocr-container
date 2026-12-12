@@ -114,7 +114,7 @@ class RunnerArgsTests(unittest.TestCase):
     def test_defaults_fit_a_12gb_card(self):
         args = gpu_infer.parse_args(["--pdf", "x.pdf"])
         self.assertEqual(args.image_mode, "gundam")
-        self.assertEqual((args.page_window, args.max_page_tokens, args.mem_fraction), (3, 5000, 0.72))
+        self.assertEqual((args.page_window, args.max_page_tokens, args.mem_fraction), (2, 12000, 0.72))
         self.assertFalse(args.no_decode_cuda_graph)
         self.assertIn("--cuda-graph-backend-decode", gpu_infer.server_command(args, "/m"))
 
