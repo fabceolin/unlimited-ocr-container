@@ -136,6 +136,52 @@ class RetryLoopPageTests(unittest.TestCase):
         self.assertEqual(entry["skipped"], "no time left")
 
 
+class RetryPagesTests(unittest.TestCase):
+    """In a 2-page window, a page that loops is often followed by an empty one: the server turns
+    the page and the model stops (2026-12-12, 47 gazette pages). The empty page has no text at all."""
+
+    CLEAN = "<BLOCK>text[1, 1, 9, 9]<FORK>" + " ".join(f"palavra{i}" for i in range(300))
+
+    def setUp(self):
+        self.args = gpu_infer.parse_args(["--pdf", "x.pdf"])
+        self.parts = [as_part(two_column_page()) for _ in range(2)]
+
+    def run_pages(self, bodies, whole_page_text, deadline_at=float("inf")):
+        order = []
+
+        def fake_stream(base_url, payload, timeout, progress=False):
+            order.append(("whole", payload["messages"][0]["content"][0] is self.parts[1]))
+            return {"text": whole_page_text, "elapsed_s": 5.0}
+
+        def fake_loop(args, base_url, part, body, ngram, deadline):
+            order.append(("parts", part is self.parts[1]))
+            return self.CLEAN, {"plan": "Q", "accepted": True}
+
+        with mock.patch.object(gpu_infer, "stream_request", side_effect=fake_stream), \
+                mock.patch.object(gpu_infer, "retry_loop_page", side_effect=fake_loop):
+            log = gpu_infer.retry_pages(self.args, "http://x", self.parts, bodies, "p", deadline_at)
+        return order, log
+
+    def test_an_empty_page_is_retried_before_a_looping_page(self):
+        order, log = self.run_pages([LOOP_BODY, ""], "<PAGE>" + self.CLEAN)
+        self.assertEqual(order[0], ("whole", True))
+        self.assertEqual([e["page"] for e in log], [2, 1])
+
+    def test_an_empty_page_whose_retry_loops_is_read_in_parts(self):
+        bodies = [self.CLEAN, ""]
+        order, log = self.run_pages(bodies, "<PAGE>" + LOOP_BODY)
+        self.assertEqual(order, [("whole", True), ("parts", True)])
+        self.assertEqual(bodies[1], self.CLEAN)
+        self.assertEqual([(e["page"], e["reason"]) for e in log], [(2, "empty"), (2, "loop")])
+        self.assertEqual(log[0]["retry_problem"], "loop")
+        self.assertEqual(log[1]["plan"], "Q")
+
+    def test_every_empty_page_is_read_whole_before_any_page_is_read_in_parts(self):
+        order, log = self.run_pages([LOOP_BODY, ""], "<PAGE>" + LOOP_BODY)
+        self.assertEqual(order, [("whole", True), ("parts", False), ("parts", True)])
+        self.assertEqual([(e["page"], e["reason"]) for e in log], [(2, "empty"), (1, "loop"), (2, "loop")])
+
+
 class DeadlineArgTests(unittest.TestCase):
     def test_deadline_defaults_to_none(self):
         self.assertEqual(gpu_infer.parse_args(["--pdf", "x.pdf"]).deadline_s, 0)

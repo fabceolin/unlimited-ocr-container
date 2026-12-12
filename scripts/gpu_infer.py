@@ -463,22 +463,18 @@ def retry_loop_page(args, base_url, part, body, ngram_processor, deadline_at: fl
 def retry_pages(args, base_url, parts, bodies, ngram_processor, deadline_at: float = float("inf")) -> list[dict]:
     """Parse each failed page again and keep the result when it is better.
 
-    An empty page is parsed again whole. A looping page is parsed again in parts (retry_loop_page).
+    Two phases. First every empty page is parsed again whole. Then every looping page, with the
+    empty pages whose whole retry looped, is read again in parts (retry_loop_page), in page order.
+    In a 2-page window the page after a loop often comes out empty (the server turns the page and
+    the model stops), and some text on every page is worth more than a better reading of one.
     No retry starts when its worst case would pass deadline_at.
     """
+    problems = {index: page_problem(body) for index, body in enumerate(bodies)}
     log = []
-    for index, body in enumerate(bodies):
-        reason = page_problem(body)
-        if reason is None:
-            continue
-        entry = {"page": index + 1, "reason": reason, "mode": args.retry_mode}
+    for index in [i for i, p in problems.items() if p == "empty"]:
+        entry = {"page": index + 1, "reason": "empty", "mode": args.retry_mode}
         try:
-            if reason == "loop":
-                new_body, detail = retry_loop_page(args, base_url, parts[index], body, ngram_processor, deadline_at)
-                entry.update(detail)
-                if new_body is not None:
-                    bodies[index] = new_body
-            elif time.monotonic() + PART_WORST_S > deadline_at:
+            if time.monotonic() + PART_WORST_S > deadline_at:
                 entry.update({"skipped": "no time left", "accepted": False})
             else:
                 payload = build_payload(args, [parts[index]], ngram_processor, args.retry_mode)
@@ -491,6 +487,18 @@ def retry_pages(args, base_url, parts, bodies, ngram_processor, deadline_at: flo
                 entry["accepted"] = new_problem is None or new_problem == "loop"
                 if entry["accepted"]:
                     bodies[index] = new_body
+                    problems[index] = new_problem
+        except Exception as exc:
+            entry.update({"error": repr(exc), "accepted": False})
+        print(f"retry: {entry}", flush=True)
+        log.append(entry)
+    for index in [i for i, p in problems.items() if p == "loop"]:
+        entry = {"page": index + 1, "reason": "loop", "mode": args.retry_mode}
+        try:
+            new_body, detail = retry_loop_page(args, base_url, parts[index], bodies[index], ngram_processor, deadline_at)
+            entry.update(detail)
+            if new_body is not None:
+                bodies[index] = new_body
         except Exception as exc:
             entry.update({"error": repr(exc), "accepted": False})
         print(f"retry: {entry}", flush=True)
