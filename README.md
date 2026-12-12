@@ -124,9 +124,10 @@ lost. The n-gram ban of the server does not stop a loop: it only shifts its phas
 1. The server stops a tail that repeats one unit of 1 to 64 tokens 30 times in a row
    (`rep_*` params). The patched processor ends the page there, as the page cap does: it turns
    the page while the window has pages left, so a loop on page 1 does not lose page 2.
-2. The runner reads a looping page again in parts: horizontal halves, then vertical halves at
-   the column gutter, and keeps the reading with the most words. A part loops less often and
-   loses less. No retry starts when its worst case would pass `--deadline_s`.
+2. The runner reads a looping page again in parts: quarters (each column at the gutter, cut in
+   two at a blank band), or horizontal halves when the page has no gutter or the quarters still
+   loop, and keeps the reading with the most words. A part loops less often and loses less. No
+   retry starts when its worst case would pass `--deadline_s`.
 3. The Markdown converter (and the API) keeps the first copy of each loop that remains and
    writes `<!-- laço do OCR cortado nesta página -->` after the page marker. The raw output
    (`raw=true`) keeps the loop.

@@ -95,13 +95,28 @@ class RetryLoopPageTests(unittest.TestCase):
             body, entry = gpu_infer.retry_loop_page(self.args, "http://x", self.part, LOOP_BODY, "p", deadline_at)
         return body, entry, [c.args[3] for c in read.call_args_list]
 
+    def test_quarters_come_first(self):
+        clean = "<BLOCK>text[1, 1, 9, 9]<FORK>" + " ".join(f"palavra{i}" for i in range(300))
+        body, entry, calls = self.run_retry({"H": clean, "V": clean, "Q": clean}, deadline_at=float("inf"))
+        self.assertEqual(entry["plan"], "Q")
+        self.assertEqual(len(calls[0]), 4)
+
     def test_keeps_the_plan_with_the_most_useful_words(self):
         more = "<BLOCK>text[1, 1, 9, 9]<FORK>" + " ".join(f"palavra{i}" for i in range(300))
         loop = LOOP_BODY + "<BLOCK>text[1, 1, 9, 9]<FORK>" + " ".join(f"termo{i}" for i in range(50))
-        body, entry, calls = self.run_retry({"H": loop, "V": more, "Q": loop}, deadline_at=float("inf"))
+        body, entry, calls = self.run_retry({"Q": loop, "H": more, "V": loop}, deadline_at=float("inf"))
         self.assertEqual(body, more)
-        self.assertEqual(entry["plan"], "V")
+        self.assertEqual(entry["plan"], "H")
         self.assertTrue(entry["accepted"])
+
+    def test_a_page_without_a_gutter_is_cut_in_horizontal_halves(self):
+        image = Image.new("RGB", (1000, 1400), "white")
+        ImageDraw.Draw(image).rectangle((40, 40, 960, 600), fill="black")
+        ImageDraw.Draw(image).rectangle((40, 760, 960, 1360), fill="black")
+        self.part = as_part(image)
+        clean = "<BLOCK>text[1, 1, 9, 9]<FORK>" + " ".join(f"palavra{i}" for i in range(300))
+        body, entry, calls = self.run_retry({"H": clean, "V": clean, "Q": clean}, deadline_at=float("inf"))
+        self.assertEqual(entry["plan"], "H")
 
     def test_stops_at_the_first_plan_without_a_loop(self):
         clean = "<BLOCK>text[1, 1, 9, 9]<FORK>" + " ".join(f"palavra{i}" for i in range(300))

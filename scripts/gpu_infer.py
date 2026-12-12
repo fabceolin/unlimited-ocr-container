@@ -344,10 +344,12 @@ def stream_request(base_url: str, payload: dict, timeout: int, progress: bool = 
 # --- second reading of a looping page ------------------------------------------
 
 # A looping page loses the text after the loop. Read again in parts, a part loops less often and
-# loses less: on 7 dense gazette pages (2026-12-12) the median recall went from 0.404 (whole page)
-# to 0.701 (horizontal halves) and 0.632 (vertical halves at the column gutter); the better of the
-# two, by page, 0.851. The plans run in this order; the first one without a loop ends the retry.
-LOOP_RETRY_PLANS = ("H", "V")
+# loses less. On 6 dense gazette pages in a loop (2026-12-12) the median recall was 0.324 for the
+# whole page, 0.657 for horizontal halves then vertical ones when the first still looped, and 0.980
+# for quarters (each column at the gutter, cut in two at a blank band), in less time. A page
+# without a gutter is cut in horizontal halves. The plans run in this order; the first one without
+# a loop ends the retry, and the reading with the most words stays.
+LOOP_RETRY_PLANS = ("Q", "H")
 # Worst case of one part: it runs to the page cap (12,000 tokens, about 75 s on an RTX 3060).
 PART_WORST_S = 80
 # Job time kept free for what the runner does not see: scheduling, image pull, writing outputs.
