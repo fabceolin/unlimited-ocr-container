@@ -460,6 +460,23 @@ def retry_loop_page(args, base_url, part, body, ngram_processor, deadline_at: fl
     return best, entry
 
 
+def fit_page_count(bodies: list[str], n_pages: int) -> tuple[list[str], int]:
+    """Drop wordless bodies, last first, while there are more bodies than pages.
+
+    The page guard reads output_ids one token late (overlap scheduling): after it forces <PAGE>,
+    the next step still sees the old tail and can force a second one. In the last window of a
+    document that extra marker becomes an extra, empty page. Bodies with words always stay.
+    """
+    bodies, dropped = list(bodies), 0
+    while len(bodies) > n_pages:
+        wordless = [i for i, b in enumerate(bodies) if page_problem(b) == "empty"]
+        if not wordless:
+            break
+        del bodies[wordless[-1]]
+        dropped += 1
+    return bodies, dropped
+
+
 def retry_pages(args, base_url, parts, bodies, ngram_processor, deadline_at: float = float("inf")) -> list[dict]:
     """Parse each failed page again and keep the result when it is better.
 
@@ -520,6 +537,10 @@ def parse_pdf(args, base_url, ngram_processor, out_dir: Path) -> dict:
     del payload
     bodies = split_pages(result["text"])
     metrics.update({"first_pass_s": result["elapsed_s"], "usage": result["usage"], "pages_out": len(bodies)})
+    bodies, dropped = fit_page_count(bodies, len(parts))
+    if dropped:
+        metrics["dropped_empty_pages"] = dropped
+        print(f"dropped {dropped} extra empty page(s) of the first pass", flush=True)
     metrics["first_pass_problems"] = {i + 1: p for i, b in enumerate(bodies) if (p := page_problem(b))}
     print(f"first pass: {len(bodies)}/{len(parts)} pages in {result['elapsed_s']} s, "
           f"problems {metrics['first_pass_problems']}", flush=True)

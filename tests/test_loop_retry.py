@@ -182,6 +182,30 @@ class RetryPagesTests(unittest.TestCase):
         self.assertEqual([(e["page"], e["reason"]) for e in log], [(2, "empty"), (1, "loop"), (2, "loop")])
 
 
+class FitPageCountTests(unittest.TestCase):
+    """The page guard reads output_ids one token late (overlap scheduling): after it forces <PAGE>,
+    the next step still sees the old tail and forces a second one. In the last window the extra
+    marker becomes an extra page (2026-12-12 smoke test: <PAGE>p1<PAGE><PAGE><BLOCK>, 3 for 2)."""
+
+    def test_the_last_wordless_body_goes(self):
+        bodies, dropped = gpu_infer.fit_page_count([LOOP_BODY, "", "<BLOCK>"], 2)
+        self.assertEqual(bodies, [LOOP_BODY, ""])
+        self.assertEqual(dropped, 1)
+
+    def test_text_after_a_double_marker_stays_on_its_page(self):
+        bodies, dropped = gpu_infer.fit_page_count([LOOP_BODY, "", "<BLOCK>text[1, 1, 9, 9]<FORK>Página dois"], 2)
+        self.assertEqual(bodies, [LOOP_BODY, "<BLOCK>text[1, 1, 9, 9]<FORK>Página dois"])
+
+    def test_bodies_with_words_are_never_dropped(self):
+        two = ["<BLOCK>text[1, 1, 9, 9]<FORK>Um", "<BLOCK>text[1, 1, 9, 9]<FORK>Dois", "<BLOCK>text[1, 1, 9, 9]<FORK>Três"]
+        bodies, dropped = gpu_infer.fit_page_count(list(two), 2)
+        self.assertEqual(bodies, two)
+        self.assertEqual(dropped, 0)
+
+    def test_a_matching_count_is_left_alone(self):
+        self.assertEqual(gpu_infer.fit_page_count([LOOP_BODY, ""], 2), ([LOOP_BODY, ""], 0))
+
+
 class DeadlineArgTests(unittest.TestCase):
     def test_deadline_defaults_to_none(self):
         self.assertEqual(gpu_infer.parse_args(["--pdf", "x.pdf"]).deadline_s, 0)
