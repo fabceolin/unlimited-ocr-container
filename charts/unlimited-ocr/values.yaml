@@ -165,10 +165,11 @@ api:
     ttlSecondsAfterFinished: 600
     # Floor of the per-Job deadline. The API scales it with the page count:
     # deadlineBaseSeconds + deadlinePerPageSeconds * pages, capped at deadlineMaxSeconds.
-    # Measured: ~3 min server start + ~8 s/page on one RTX 3060.
+    # Measured on one RTX 3060: ~3 min server start + ~8 s per plain page; 47 dense gazette
+    # pages with every loop retry took 2825 s, ~60 s per page (2026-12-12).
     activeDeadlineSeconds: 1800
     deadlineBaseSeconds: 600
-    deadlinePerPageSeconds: 20
+    deadlinePerPageSeconds: 60
     deadlineMaxSeconds: 14400
     pollTimeoutSeconds: 900
   resources: {}

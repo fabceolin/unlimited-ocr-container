@@ -50,10 +50,11 @@ HF_HUB_OFFLINE = os.environ.get("OCR_HF_HUB_OFFLINE", "1")
 JOB_TTL_SECONDS = int(os.environ.get("OCR_JOB_TTL_SECONDS", "600"))
 JOB_ACTIVE_DEADLINE = int(os.environ.get("OCR_JOB_ACTIVE_DEADLINE", "1800"))
 # The Job deadline grows with the page count: base + per_page * pages, never below
-# OCR_JOB_ACTIVE_DEADLINE and never above the max. Measured on one RTX 3060
-# (2026-11-14): about 3 min of server start and 8 s per page with Unlimited-OCR-2.
+# OCR_JOB_ACTIVE_DEADLINE and never above the max. Measured on one RTX 3060: a plain page
+# takes ~8 s (2026-11-14), but 47 dense gazette pages with every loop retry took 2825 s, ~60 s per
+# page (2026-12-12). A shorter deadline makes the runner skip retries, and loop pages stay cut.
 JOB_DEADLINE_BASE_S = int(os.environ.get("OCR_JOB_DEADLINE_BASE_S", "600"))
-JOB_DEADLINE_PER_PAGE_S = int(os.environ.get("OCR_JOB_DEADLINE_PER_PAGE_S", "20"))
+JOB_DEADLINE_PER_PAGE_S = int(os.environ.get("OCR_JOB_DEADLINE_PER_PAGE_S", "60"))
 JOB_DEADLINE_MAX_S = int(os.environ.get("OCR_JOB_DEADLINE_MAX_S", "14400"))
 # SGLang passes image tensors through /dev/shm; the pod default is 64 MB.
 SHM_SIZE = os.environ.get("OCR_SHM_SIZE", "8Gi")
