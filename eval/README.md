@@ -89,3 +89,78 @@ Findings:
   in the middle of a word.
 - With more budget, the model reaches loops that the old cap cut before they started. The loop is now the main
   loss of text. The next change is to stop the generation when the tail of a page repeats.
+
+## Results that chose how to handle the repetition loop (2026-12-12)
+
+One RTX 3060 12 GB, image `unlimited-ocr-gpu:5d0a110`, cap 12000 tokens. The 11 dense gazette pages of the
+section above that end in a loop, each sent alone as an image (`gundam`). Every reading goes through the loop cut
+of `scripts/loop_guard.py` before the score, as the API returns it.
+
+| Reading | Median recall | Pages still in a loop | Time per page |
+|---|---|---|---|
+| Whole page, no server stop (row above) | 0.324 | 11 of 11 | 62 s (to the cap) |
+| Whole page, server stop at 30 copies of 1-64 tokens | 0.324 (same words) | 10 of 11 | 33 s |
+| Horizontal halves | 0.701 | 7 of 11 | 51 s |
+| Vertical halves at the column gutter | 0.632 | 9 of 11 | 54 s |
+| Horizontal halves, then vertical ones when the first still loops | 0.758 | | 83 s |
+| Quarters: each column at the gutter, cut in two at a blank band | 0.981 | 3 of 11 | 71 s |
+
+On the 2 normal pages the server stop changed nothing: the same words and the same recall (0.929 and 0.966).
+
+Findings:
+
+- The server stop removes the loop and the time it costs, not the loss: the text after the loop point is still
+  missing. A second reading in parts recovers it. A smaller part loops less often and, when it loops, loses less.
+- The detector of `loop_guard.py` was calibrated on 611 pages (the sets above, the two editais and 11 API outputs).
+  The old runner rules (a word 8-gram seen 6 times, zlib ratio under 0.15) flagged 14 normal pages that repeat a
+  phrase across the page and missed 4 loops (runs of empty blocks, a cycle of table rows).
+- The cut in the Markdown changes only the 50 pages with a loop of text and leaves the other 559 pages identical.
+
+## Results of the loop handling on the runner path (2026-12-12)
+
+Image `unlimited-ocr-gpu:050bc78` (server stop, quarters then halves), `--pdf` with 2-page windows and a cap of
+12000 tokens. The rows before it are image `5d0a110` with the same settings (r2) or one image per request (r1).
+All outputs go through the Markdown conversion of the API (loop cut, no header or footer) before the score, so
+these numbers differ from the table of 2026-11-14.
+
+| Edital | `5d0a110` | `050bc78` |
+|---|---|---|
+| real-saude-ciruspar (98 p.) | recall 0.9116, precision 0.9393, seq 0.8458; 705.5 s | the same scores; 707.7 s + 4.6 s retry |
+| real-infra-tcero (86 p.) | recall 0.847, precision 0.9637, seq 0.8923; 691.6 s + 137 s | recall 0.8549, precision 0.9407, seq 0.8944; 572.6 s + 195.2 s |
+| real-infra-tcero without pages 55 to 58 | recall 0.9278, precision 0.9646, seq 0.9254 | recall 0.9284, precision 0.9648, seq 0.9263 |
+
+The precision of real-infra-tcero falls because pages 55 and 57, A0 drawings, now give 235 and 1135 words that
+the reference does not have.
+
+The 15 dense gazette pages and the 32 scans of the section on the page cap, in one PDF of 47 pages, no deadline:
+
+| Set | One image per request (r1) | `050bc78`, 2-page windows |
+|---|---|---|
+| 15 dense pages: median recall | 0.405 | 0.881 |
+| 15 dense pages: words, pages in a loop | 29,052, 11 | 52,136, 6 |
+| 32 scans: words, pages in a loop | 63,745, 25 | 76,429, 13 |
+| Time | | first pass 864 s, retries 1790 s (36 pages) |
+
+Findings:
+
+- The page guard reads `output_ids` one token late (overlap scheduling). After it forces `<PAGE>`, the next step
+  still sees the old tail and forces a second one. In a window with pages after it, the extra marker ends the
+  window, and the page after the loop comes out empty: 21 of 47 pages. In the last window it is an extra page:
+  the API smoke test (F01470 and F01483) returned `<PAGE>p1<PAGE><PAGE><BLOCK>`, 3 pages for 2, and the Job
+  failed. Since `e5ecab9` the runner drops the extra wordless pages. The cause in the processor is not fixed.
+- An empty page read again whole looped again in 11 of 21 cases. Since `c74006e` the runner reads the empty
+  pages first, then reads in parts every looping page, these 11 included.
+- The server stops a loop at 30 copies; `loop_guard.py` needs 100 characters of text or 100 copies of markup.
+  8 of 47 gazette pages end in a stopped loop that the runner does not read again and the API does not mark
+  (`/SP` 30 times, 30 empty table rows); none in the editais. A rule for a run of 20 or more copies up to the
+  end of the page finds all 8 and flags none of 246 pages read without the server stop.
+- 11 of 47 pages have fewer than 90% of the words of r1. The loop starts earlier in the window than on the single
+  image; the server stop does not change the text before the loop.
+- The API deadline (600 s + 20 s per page) gives the 47 pages 1540 s; the first pass alone took 864 s.
+
+API smoke test on `e5ecab9` (Helm revision 19): HTTP 200 in 405 s. The runner dropped 1 extra page, read page 2
+again whole (loop) and then in halves (3477 words), and page 1 in quarters (410 to 4421 words).
+
+real-infra-tcero on `e5ecab9`, with the API deadline (2320 s): recall 0.8561, precision 0.9316, seq 0.8946, 1014.5 s
+in all. The empty pages 56 and 58 went first; page 56 looped again and its halves gave 514 words (59 before).
+Without pages 55 to 58 the scores are those of `050bc78`.
