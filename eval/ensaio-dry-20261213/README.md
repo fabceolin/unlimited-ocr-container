@@ -1,8 +1,24 @@
 # Ensaio do DRY no processador do servidor (13/12/2026)
 
 O ensaio mede se o DRY evita o laço de repetição do Unlimited-OCR-2 sem estragar as páginas normais. Ele roda
-num CronJob do namespace `ocr` e avisa no Telegram e no ntfy. O resultado ainda não existe: este diretório
-guarda o código como ele roda.
+num CronJob do namespace `ocr` e avisa no Telegram e no ntfy. Este diretório guarda o código como ele rodou.
+
+## Resultado (13/12/2026, 13:00 a 16:54)
+
+Decisão: o DRY fica reprovado nas duas configurações, e o servidor de produção continua com o overlap ligado.
+
+- Nas 14 páginas em laço, o DRY reduz os laços (5 para 1 no dry-a, 5 para 0 no dry-b) e sobe o recall mediano
+  (0,626 para 0,694 e 0,725). Mas ele estraga páginas que o controle lia bem: F01468 cai de 0,85 para 0,19 no dry-a.
+- Nos documentos normais, o DRY não reduz os laços e apaga texto. No tcero, os laços (API) vão de 8 para 14 e 10.
+  Páginas que o controle leu sem laço perdem o texto: a 58 vai de 1.665 para 4 palavras (dry-a), a 47 vai de
+  1.393 para 0 (dry-b).
+- O controle sem overlap não conserta o duplo `<PAGE>` sem custo. No diário, as páginas vazias caem de 21 para 2,
+  mas os laços sobem de 15 para 20. No tcero, as páginas vazias sobem de 2 para 12 e os laços de 2 para 5.
+  A 1ª passada fica de 2 a 3 vezes mais lenta.
+- A leitura é gulosa: duas rodadas do laço deram números iguais, e a diferença entre os braços vem do DRY.
+
+A 1ª tentativa, às 08:00, parou às 08:40: o priming da nightly pediu a GPU, e o pod do ensaio tinha prioridade
+-100. O relatório completo está em `/srv/unlimited-ocr/outputs/ensaio-dry-20261213/relatorio.md`.
 
 ## O que o ensaio mede
 
@@ -79,5 +95,7 @@ de origem. O ensaio o usa só como segundo detector de laço no relatório.
 
 - O DRY pune só a cópia exata. Um laço que conta ("de 4231, de 4232, ...") escapa por desenho.
 - O ensaio não mede o DRY com o overlap ligado.
-- Condições de partida: Ollama abaixo de 2 GiB, MemAvailable de 40 GiB ou mais e pressão de memória do
-  `kubepods.slice` abaixo de 5. Sem elas, o ensaio espera até 17:45 e desiste.
+- Condições de partida: memória de vídeo das GPUs do Ollama abaixo de 2 GiB (DCGM), MemAvailable de 40 GiB ou
+  mais e pressão de memória do `kubepods.slice` abaixo de 5. Sem elas, o ensaio espera até 17:45 e desiste.
+  A 1ª versão media o working set do namespace `ollama`, que conta o cache de leitura do modelo: ela barrou a
+  partida por horas com as GPUs vazias.

@@ -3,7 +3,7 @@
 Cada tique do CronJob (a cada 15 min, das 08:00 às 17:45) roda este roteiro:
 
 1. Dia diferente de SO_EM, ou estado.json já existe: sai (o ensaio já partiu, terminou ou desistiu).
-2. Confere as condições de partida: hora 08-22, Ollama < 2 GiB, MemAvailable >= 40 GiB e pressão de
+2. Confere as condições de partida: hora 08-22, Ollama < 2 GiB na GPU, MemAvailable >= 40 GiB e pressão de
    memória do kubepods.slice (some avg10) < 5. Não valem: avisa no 1º tique e desiste no último.
 3. Valem: grava o estado, avisa, sobe um servidor SGLang com --disable-overlap-schedule e roda a
    1ª passada (sem releitura) de três braços em três entradas, entrada por entrada:
@@ -95,7 +95,11 @@ def mem_disponivel_gib() -> float | None:
 
 
 def ollama_gib() -> float | None:
-    consulta = 'sum(container_memory_working_set_bytes{namespace="ollama",container!=""})/2^30'
+    # Memória de vídeo das GPUs do Ollama (as P40 e as 3060 alocadas ao namespace ollama), pelo DCGM.
+    # O working set do namespace contava o cache de leitura do arquivo do modelo: em 13/12 ele ficou em
+    # 6,2 GiB por horas com as GPUs em 0 MiB, e barrou a partida sem modelo carregado.
+    consulta = ('sum(DCGM_FI_DEV_FB_USED{modelName=~".*P40.*"} or DCGM_FI_DEV_FB_USED{namespace="ollama"})'
+                '/1024')
     url = f"{PROMETHEUS}/api/v1/query?" + urllib.parse.urlencode({"query": consulta})
     try:
         with urllib.request.urlopen(url, timeout=15) as r:
@@ -110,7 +114,7 @@ def condicoes() -> tuple[bool, str]:
     ok = (dt.time(8) <= h < dt.time(22) and oll is not None and oll < 2 and mem is not None and mem >= 40
           and psi is not None and psi < 5)
     fmt = lambda v, f: "desconhecido" if v is None else f.format(v)  # noqa: E731
-    texto = (f"hora {h:%H:%M}, Ollama {fmt(oll, '{:.1f} GiB')} (< 2), MemAvailable {fmt(mem, '{:.1f} GiB')} "
+    texto = (f"hora {h:%H:%M}, Ollama na GPU {fmt(oll, '{:.1f} GiB')} (< 2), MemAvailable {fmt(mem, '{:.1f} GiB')} "
              f"(>= 40), pressão de memória {fmt(psi, '{:.2f}')} (< 5)")
     return ok, texto
 
